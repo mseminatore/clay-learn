@@ -1,0 +1,240 @@
+// LearnScaler: rescales each column, learning how from the rows it is fitted
+// on (Learn standardScaler, Learn minMaxScaler).
+//
+//   sc = Learn standardScaler fit(xTrain)
+//   sc transform(xTest)          // (v - the training mean) / the training std, per column
+//
+// standard: mean 0 and standard deviation 1 (the population's, as
+// scikit-learn's StandardScaler); minMax: 0 to 1 over the training range. A
+// column with no spread (std or range 0) is only shifted. nil stays nil and
+// is left out of the statistics, so a scaler can come before an imputer.
+
+LearnScaler = Object clone {
+    _kind = "standard"
+    _shift = nil      // means, or minimums
+    _spread = nil     // standard deviations, or ranges (0 made 1)
+    _raw = nil        // the stds or maximums as measured
+
+    _make(kind) {
+        s = LearnScaler clone
+        s _kind = kind
+        s
+    }
+
+    _who() { (_kind == "standard") ifTrue { "LearnScaler (standard)" } ifFalse { "LearnScaler (minMax)" } }
+
+    fit(x, y = nil) {
+        rs = LearnData rows(x, self _who + " fit", true)
+        d = (rs at(0)) size
+        _shift = []
+        _spread = []
+        _raw = []
+        d times { |j|
+            vals = (rs map { |r| r at(j) }) filter { |v| v != nil }
+            (vals size == 0) ifTrue { raise(self _who + " fit: column ${j} has no values") }
+            (_kind == "standard") ifTrue {
+                sd = LearnData std(vals)
+                _shift append(LearnData mean(vals))
+                _raw append(sd)
+                _spread append((sd == 0) ifTrue { 1.0 } ifFalse { sd })
+            } ifFalse {
+                lo = vals min
+                hi = vals max
+                _shift append(lo)
+                _raw append(hi)
+                _spread append((hi == lo) ifTrue { 1.0 } ifFalse { (hi - lo) toFloat })
+            }
+        }
+        self
+    }
+
+    transform(x) {
+        (_shift == nil) ifTrue { raise(self _who + " transform: fit it first") }
+        rs = LearnData rows(x, self _who + " transform", true)
+        d = _shift size
+        ((rs at(0)) size != d) ifTrue {
+            raise(self _who + " transform: rows have ${(rs at(0)) size} values, the training rows had ${d}")
+        }
+        rs map { |r|
+            out = []
+            d times { |j|
+                v = r at(j)
+                out append((v == nil) ifTrue { nil } ifFalse { (v - _shift at(j)) / _spread at(j) })
+            }
+            out
+        }
+    }
+
+    fitTransform(x) { (self fit(x)) transform(x) }
+
+    // the statistics learned in fit, one per column
+    means() { self _stat("standard", _shift, "means") }
+    stds() { self _stat("standard", _raw, "stds") }
+    mins() { self _stat("minMax", _shift, "mins") }
+    maxs() { self _stat("minMax", _raw, "maxs") }
+
+    _stat(kind, values, what) {
+        (_kind != kind) ifTrue { raise(self _who + ": " + what + " is for a " + kind + " scaler") }
+        (values == nil) ifTrue { raise(self _who + " " + what + ": fit it first") }
+        [] + values
+    }
+}
+
+// LearnPipeline: steps that prepare the rows (anything with fit and
+// transform: scalers, the imputer) and then a model, fitted and used as one
+// model (Learn pipeline).
+//
+//   m = Learn pipeline([Learn standardScaler, Learn knnClassifier(#{k: 7})])
+//   m fit(xTrain, yTrain) score(xTest, yTest)
+//
+// fit fits each step on the training rows as the steps before left them, so
+// in cross-validation each fold learns its scaling from its own training
+// rows only, and nothing about the rows it is tested on leaks in.
+
+LearnPipeline = Object clone {
+    _steps = nil
+
+    _make(steps) {
+        who = "Learn pipeline"
+        ((steps == nil) || (steps type != "Array") || (steps size == 0)) ifTrue {
+            raise(who + ": expected an Array of steps, the last one a model")
+        }
+        (steps size - 1) times { |i|
+            st = steps at(i)
+            ((st hasMethod("fit")) && (st hasMethod("transform"))) ifFalse {
+                raise(who + ": step ${i} has no fit and transform (only the last step may be a model)")
+            }
+        }
+        last = steps last
+        ((last hasMethod("fit")) && (last hasMethod("predict"))) ifFalse {
+            raise(who + ": the last step must be a model, with fit and predict")
+        }
+        p = LearnPipeline clone
+        p _steps = [] + steps
+        p
+    }
+
+    steps() { [] + _steps }
+    model() { _steps last }
+    isClassifier() { LearnData isClassifier(_steps last) }
+    classes() { (_steps last) classes }
+
+    fit(x, y) {
+        xt = x
+        (_steps size - 1) times { |i| xt = ((_steps at(i)) fit(xt)) transform(xt) }
+        (_steps last) fit(xt, y)
+        self
+    }
+
+    // x through every step but the model
+    transform(x) {
+        xt = x
+        (_steps size - 1) times { |i| xt = (_steps at(i)) transform(xt) }
+        xt
+    }
+
+    predict(x) { (_steps last) predict(self transform(x)) }
+    predictProba(x) { (_steps last) predictProba(self transform(x)) }
+    score(x, y) { (_steps last) score(self transform(x), y) }
+}
+
+// LearnBaseline: a model that ignores the inputs, the score any real model
+// has to beat (Learn baseline).
+//
+//   Learn baseline(#{strategy: "mostFrequent"}) fit(xTrain, yTrain) score(xTest, yTest)
+//
+// Strategies: for classes, "mostFrequent" (always the most common training
+// label; ties: the first class) and "stratified" (labels drawn at random in
+// the training proportions; seed makes it repeat); for numbers, "mean" and
+// "median" of the training targets. A classifier's predictProba gives every
+// row the training proportions, so its ROC AUC is 0.5.
+
+LearnBaseline = Object clone {
+    _strategy = "mostFrequent"
+    _seed = nil
+    _classes = nil
+    _freqs = nil      // each class's share of the training labels
+    _value = nil      // the constant prediction
+
+    _make(opts) {
+        who = "Learn baseline"
+        o = LearnData options(opts, ["strategy", "seed"], who)
+        st = o get("strategy") ?? "mostFrequent"
+        (["mostFrequent", "stratified", "mean", "median"] contains(st)) ifFalse {
+            raise(who + ": strategy must be mostFrequent, stratified, mean or median, not " + st toString)
+        }
+        b = LearnBaseline clone
+        b _strategy = st
+        b _seed = o get("seed")
+        b
+    }
+
+    isClassifier() { (_strategy == "mostFrequent") || (_strategy == "stratified") }
+
+    classes() {
+        (self isClassifier) ifFalse { raise("LearnBaseline: a " + _strategy + " baseline has no classes") }
+        (_classes == nil) ifTrue { raise("LearnBaseline classes: fit it first") }
+        [] + _classes
+    }
+
+    fit(x, y) {
+        n = (LearnData rows(x, "LearnBaseline fit")) size
+        (self isClassifier) ifTrue {
+            ys = LearnData labels(y, n, "LearnBaseline fit")
+            _classes = LearnData classes(ys)
+            index = LearnData classIndex(_classes)
+            counts = _classes map { |c| 0 }
+            ys each { |v|
+                i = index get(LearnData key(v))
+                counts setAt(i, counts at(i) + 1)
+            }
+            _freqs = counts map { |c| c toFloat / n }
+            _value = _classes at(LearnData argmax(counts))
+        } ifFalse {
+            ys = LearnData numbers(y, n, "LearnBaseline fit")
+            (_strategy == "mean") ifTrue { _value = LearnData mean(ys) } ifFalse {
+                s = ys sort
+                m = s size / 2
+                _value = ((s size % 2) == 1) ifTrue { s at(m) } ifFalse { (s at(m - 1) + s at(m)) / 2.0 }
+            }
+        }
+        self
+    }
+
+    predict(x) {
+        (_value == nil) ifTrue { raise("LearnBaseline predict: fit it first") }
+        n = (LearnData rows(x, "LearnBaseline predict")) size
+        (_strategy == "stratified") ifTrue {
+            r = LearnRandom new(_seed)
+            out = []
+            n times {
+                u = r float
+                c = 0
+                acc = _freqs at(0)
+                { (u >= acc) && (c < _freqs size - 1) } whileTrue {
+                    c = c + 1
+                    acc = acc + _freqs at(c)
+                }
+                out append(_classes at(c))
+            }
+            return out
+        }
+        out = []
+        n times { out append(_value) }
+        out
+    }
+
+    predictProba(x) {
+        (self isClassifier) ifFalse { raise("LearnBaseline: predictProba is for classifiers") }
+        (_freqs == nil) ifTrue { raise("LearnBaseline predictProba: fit it first") }
+        n = (LearnData rows(x, "LearnBaseline predictProba")) size
+        out = []
+        n times { out append([] + _freqs) }
+        out
+    }
+
+    score(x, y) {
+        p = self predict(x)
+        (self isClassifier) ifTrue { LearnMetrics accuracy(y, p) } ifFalse { LearnMetrics r2(y, p) }
+    }
+}

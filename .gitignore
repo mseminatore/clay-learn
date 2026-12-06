@@ -1,0 +1,5 @@
+# bricks installed by `clay bricks install`
+bricks/
+
+# doc test scratch files
+.doctest/

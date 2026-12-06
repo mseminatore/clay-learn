@@ -1,0 +1,113 @@
+// LearnAnn: an ann network used as a learn classifier (Learn annClassifier),
+// so it can be cross-validated, grid-searched, put in a pipeline and scored
+// like any other model. The learn brick doesn't depend on ann: the block you
+// give builds the network, with ann imported in your program.
+//
+//   import("ann")
+//   net = Learn annClassifier({
+//       n = Ann network(#{"loss": "cross_entropy", "epochs": 200, "quiet": true})
+//       n input(8)
+//       n dense(16, "relu")
+//       n output(1, "sigmoid")
+//       n
+//   }, #{seed: 42})
+//   Learn crossValidate({ Learn pipeline([Learn standardScaler, net]) }, x, y, #{metric: "rocAuc"})
+//
+// fit builds a new network from the block and trains it with train. The
+// labels may be anything: a network with one output learns two classes (the
+// second class, in sorted order, as 1), one with an output per class learns
+// one-hot rows of them. predictProba gives each class's probability from the
+// outputs. seed, when given, is passed to Ann seed before each network is
+// built, so training repeats exactly.
+
+LearnAnn = Object clone {
+    _build = nil      // [the block]: a block in a slot would run when the slot is read
+    _seed = nil
+    _net = nil
+    _classes = nil
+    _binary = false
+
+    _make(build, opts) {
+        who = "Learn annClassifier"
+        ((build == nil) || (build type != "Block")) ifTrue {
+            raise(who + ": give a block that builds and returns an ann network")
+        }
+        o = LearnData options(opts, ["seed"], who)
+        a = LearnAnn clone
+        a _build = [build]
+        a _seed = o get("seed")
+        a
+    }
+
+    isClassifier() { true }
+
+    classes() {
+        (_net == nil) ifTrue { raise("LearnAnn classes: fit it first") }
+        [] + _classes
+    }
+
+    // the trained network (ann's own methods: save, exportC, ...)
+    network() {
+        (_net == nil) ifTrue { raise("LearnAnn network: fit it first") }
+        _net
+    }
+
+    fit(x, y) {
+        who = "LearnAnn fit"
+        xs = LearnData rows(x, who)
+        ys = LearnData labels(y, xs size, who)
+        _classes = LearnData classes(ys)
+        nc = _classes size
+        (nc < 2) ifTrue { raise(who + ": y has only one class") }
+        index = LearnData classIndex(_classes)
+        (_seed != nil) ifTrue { Ann seed(_seed) }
+        net = (_build at(0)) value
+        ((net != nil) && (net hasMethod("train")) && (net hasMethod("predictBatch")) && (net hasMethod("sizes"))) ifFalse {
+            raise(who + ": the block must return an ann network (Ann network, with its layers added)")
+        }
+        sizes = net sizes
+        ((sizes at(0)) != (xs at(0)) size) ifTrue {
+            raise(who + ": the network takes ${sizes at(0)} inputs, the rows have ${(xs at(0)) size}")
+        }
+        outs = sizes last
+        targets = nil
+        (outs == 1) ifTrue {
+            (nc != 2) ifTrue {
+                raise(who + ": a network with one output tells two classes apart, but y has ${nc}: give it ${nc} outputs (softmax)")
+            }
+            _binary = true
+            targets = ys map { |v| [(index get(LearnData key(v))) toFloat] }
+        } ifFalse {
+            (outs != nc) ifTrue { raise(who + ": the network has ${outs} outputs, but y has ${nc} classes") }
+            _binary = false
+            targets = ys map { |v|
+                c = index get(LearnData key(v))
+                (0..(nc - 1)) map { |j| (j == c) ifTrue { 1.0 } ifFalse { 0.0 } }
+            }
+        }
+        net train(xs, targets)
+        _net = net
+        self
+    }
+
+    // Each row's probability for each class, in the order of classes
+    predictProba(x) {
+        (_net == nil) ifTrue { raise("LearnAnn predictProba: fit it first") }
+        outs = _net predictBatch(LearnData rows(x, "LearnAnn predictProba"))
+        ((outs type != "Array") && (outs hasMethod("toArray"))) ifTrue { outs = outs toArray }
+        _binary ifTrue {
+            return outs map { |o|
+                p = Math clamp(o at(0), 0.0, 1.0)
+                [1 - p, p]
+            }
+        }
+        outs map { |o|
+            total = o reduce(0.0) { |s, v| s + v }
+            (total > 0) ifTrue { o map { |v| v / total } } ifFalse { o map { |v| 1.0 / o size } }
+        }
+    }
+
+    predict(x) { (self predictProba(x)) map { |p| _classes at(LearnData argmax(p)) } }
+
+    score(x, y) { LearnMetrics accuracy(y, self predict(x)) }
+}

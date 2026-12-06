@@ -1,0 +1,292 @@
+// LearnSelect: train/test splits, k-fold indices, cross-validation and grid
+// search (Learn split, Learn kFold, Learn crossValidate, Learn gridSearch).
+//
+// Anything random takes seed, so it repeats exactly; without one it is
+// different every run. Rows may hold nils, for pipelines that impute.
+
+LearnSelect = Object clone {
+    // the metrics where a smaller value is better
+    _lowerBetter = ["mse", "rmse", "mae", "logLoss"]
+    _metricNames = ["accuracy", "precision", "recall", "f1", "rocAuc", "logLoss", "mse", "rmse", "mae", "r2"]
+
+    // [xTrain, xTest, yTrain, yTest] (or [xTrain, xTest] without y): test
+    // is the fraction (0.2) or number of rows held out; stratify keeps each
+    // class's share the same in both; shuffle false keeps the order and
+    // holds out the last rows
+    split(x, y, opts = nil) {
+        who = "Learn split"
+        o = LearnData options(opts, ["test", "seed", "stratify", "shuffle"], who)
+        xs = LearnData rows(x, who, true)
+        n = xs size
+        (n < 2) ifTrue { raise(who + ": needs at least 2 rows") }
+        ys = (y == nil) ifTrue { nil } ifFalse { LearnData labels(y, n, who) }
+        frac = self _testFraction(o get("test") ?? 0.2, n, who)
+        shuffle = (o get("shuffle")) != false
+        stratify = (o get("stratify")) == true
+        (stratify && (ys == nil)) ifTrue { raise(who + ": stratify needs y") }
+        (stratify && (shuffle not)) ifTrue { raise(who + ": stratify needs shuffle") }
+        r = LearnRandom new(o get("seed"))
+        test = []
+        train = []
+        stratify ifTrue {
+            (self _byClass(ys)) each { |members|
+                mine = r shuffled(members)
+                nt = Math round(mine size * frac) toInt
+                mine size times { |i| ((i < nt) ifTrue { test } ifFalse { train }) append(mine at(i)) }
+            }
+            test = r shuffled(test)
+            train = r shuffled(train)
+        } ifFalse {
+            nt = Math clamp(Math round(n * frac) toInt, 1, n - 1)
+            shuffle ifTrue {
+                order = r order(n)
+                test = order slice(0, nt)
+                train = order slice(nt, n)
+            } ifFalse {
+                n times { |i| ((i < n - nt) ifTrue { train } ifFalse { test }) append(i) }
+            }
+        }
+        ((train size == 0) || (test size == 0)) ifTrue { raise(who + ": the split left no rows on one side") }
+        out = [LearnData take(xs, train), LearnData take(xs, test)]
+        (ys != nil) ifTrue {
+            out append(LearnData take(ys, train))
+            out append(LearnData take(ys, test))
+        }
+        out
+    }
+
+    // [[trainIndices, testIndices], ...] for k folds of n rows (or of the
+    // rows of an Array): each row is in exactly one fold's test indices
+    kFold(n, opts = nil) {
+        who = "Learn kFold"
+        o = LearnData options(opts, ["k", "seed", "shuffle"], who)
+        count = self _count(n, who)
+        k = self _k(o, count, who)
+        shuffle = (o get("shuffle")) != false
+        order = shuffle ifTrue { (LearnRandom new(o get("seed"))) order(count) } ifFalse { self _iota(count) }
+        fold = self _iota(count)      // each row's fold
+        start = 0
+        k times { |f|
+            len = count / k + ((f < count % k) ifTrue { 1 } ifFalse { 0 })
+            (order slice(start, start + len)) each { |i| fold setAt(i, f) }
+            start = start + len
+        }
+        self _folds(fold, k)
+    }
+
+    // kFold that keeps each class's share about the same in every fold
+    stratifiedKFold(y, opts = nil) {
+        who = "Learn stratifiedKFold"
+        o = LearnData options(opts, ["k", "seed", "shuffle"], who)
+        ys = LearnData labels(y, nil, who)
+        k = self _k(o, ys size, who)
+        shuffle = (o get("shuffle")) != false
+        r = LearnRandom new(o get("seed"))
+        fold = self _iota(ys size)    // each row's fold
+        offset = 0
+        (self _byClass(ys)) each { |members|
+            mine = shuffle ifTrue { r shuffled(members) } ifFalse { members }
+            mine size times { |j| fold setAt(mine at(j), (offset + j) % k) }
+            offset = offset + mine size
+        }
+        self _folds(fold, k)
+    }
+
+    // Fits a new model from build (a block) on each fold's training rows and
+    // scores it on the fold's test rows: #{metric, scores, mean, std}, or with
+    // an Array of metrics a Dict of each one's #{scores, mean, std}
+    crossValidate(build, x, y, opts = nil) {
+        who = "Learn crossValidate"
+        o = LearnData options(opts, ["k", "seed", "shuffle", "stratify", "metric", "positive", "average"], who)
+        self _checkBuild(build, who)
+        prep = self _prepare(build value, x, y, o, who)
+        self _run({ build value }, prep, o, who)
+    }
+
+    // Cross-validates a model for every combination of the values in grid
+    // (a Dict of option → Array of values), all on the same folds: #{best
+    // (the options), bestScore, bestModel (fitted on all the rows), results
+    // (each combination's #{params, mean, std, scores}, in grid order)}
+    gridSearch(build, grid, x, y, opts = nil) {
+        who = "Learn gridSearch"
+        o = LearnData options(opts, ["k", "seed", "shuffle", "stratify", "metric", "positive", "average", "refit"], who)
+        self _checkBuild(build, who)
+        ((grid == nil) || (grid type != "Dict") || (grid size == 0)) ifTrue {
+            raise(who + ": expected a Dict of option → Array of values")
+        }
+        metric = o get("metric")
+        ((metric != nil) && (metric type == "Array")) ifTrue { raise(who + ": give one metric") }
+        combos = [Dict clone]
+        grid keys each { |key|
+            vals = grid get(key)
+            ((vals == nil) || (vals type != "Array") || (vals size == 0)) ifTrue {
+                raise(who + ": " + key + " needs an Array of values to try")
+            }
+            next = []
+            combos each { |c|
+                vals each { |v|
+                    d = Dict clone
+                    c keys each { |ck| d set(ck, c get(ck)) }
+                    d set(key, v)
+                    next append(d)
+                }
+            }
+            combos = next
+        }
+        prep = self _prepare(build value(combos at(0)), x, y, o, who)
+        results = []
+        best = nil
+        lower = nil
+        combos each { |params|
+            r = self _run({ build value(params) }, prep, o, who)
+            lower = r get("lowerIsBetter")
+            results append(#{params: params, mean: r get("mean"), std: r get("std"), scores: r get("scores")})
+            (best == nil) ifTrue { best = results last } ifFalse {
+                better = lower ifTrue { r get("mean") < best get("mean") } ifFalse { r get("mean") > best get("mean") }
+                better ifTrue { best = results last }
+            }
+        }
+        out = #{best: best get("params"), bestScore: best get("mean"), results: results}
+        ((o get("refit")) != false) ifTrue {
+            out set("bestModel", (build value(best get("params"))) fit(prep get("x"), prep get("y")))
+        }
+        out
+    }
+
+    // ---- helpers ----
+
+    _checkBuild(build, who) {
+        ((build == nil) || (build type != "Block")) ifTrue {
+            raise(who + ": give a block that makes a new model, e.g. { Learn knnClassifier(#{k: 5}) }")
+        }
+    }
+
+    // #{x, y, folds, classify}: the rows, labels and folds every run uses
+    _prepare(probe, x, y, o, who) {
+        ((probe == nil) || ((probe hasMethod("fit")) not)) ifTrue { raise(who + ": the block must give a model, with fit") }
+        classify = LearnData isClassifier(probe)
+        xs = LearnData rows(x, who, true)
+        ys = classify ifTrue { LearnData labels(y, xs size, who) } ifFalse { LearnData numbers(y, xs size, who) }
+        fo = #{k: o get("k") ?? 5, seed: o get("seed"), shuffle: (o get("shuffle")) != false}
+        strat = (o get("stratify")) ?? classify
+        (strat && (classify not)) ifTrue { raise(who + ": stratify is for classifiers") }
+        folds = strat ifTrue { self stratifiedKFold(ys, fo) } ifFalse { self kFold(xs size, fo) }
+        #{x: xs, y: ys, folds: folds, classify: classify}
+    }
+
+    _run(make, prep, o, who) {
+        xs = prep get("x")
+        ys = prep get("y")
+        classify = prep get("classify")
+        metric = o get("metric") ?? (classify ifTrue { "accuracy" } ifFalse { "r2" })
+        several = (metric type == "Array")
+        metrics = several ifTrue { metric } ifFalse { [metric] }
+        metrics each { |m| self _checkMetric(m, classify, who) }
+        scores = metrics map { |m| [] }
+        (prep get("folds")) each { |f|
+            model = make value
+            model fit(LearnData take(xs, f at(0)), LearnData take(ys, f at(0)))
+            xt = LearnData take(xs, f at(1))
+            yt = LearnData take(ys, f at(1))
+            metrics size times { |q| (scores at(q)) append(self _score(metrics at(q), model, xt, yt, o, who)) }
+        }
+        summary = { |q|
+            m = metrics at(q)
+            s = scores at(q)
+            #{metric: self _metricName(m), scores: s, mean: LearnData mean(s), std: LearnData std(s),
+              lowerIsBetter: _lowerBetter contains(m)}
+        }
+        several ifFalse { return summary(0) }
+        out = Dict clone
+        metrics size times { |q| out set(self _metricName(metrics at(q)), summary(q)) }
+        out
+    }
+
+    _metricName(m) { (m type == "Block") ifTrue { "custom" } ifFalse { m } }
+
+    _checkMetric(m, classify, who) {
+        (m type == "Block") ifTrue { return nil }
+        (_metricNames contains(m)) ifFalse {
+            raise(who + ": unknown metric '" + m toString + "' (" + _metricNames join(", ") + ", or a block)")
+        }
+        regression = ["mse", "rmse", "mae", "r2"] contains(m)
+        (classify && regression) ifTrue { raise(who + ": " + m + " is for regressors") }
+        ((classify not) && (regression not)) ifTrue { raise(who + ": " + m + " is for classifiers") }
+    }
+
+    _score(m, model, xt, yt, o, who) {
+        (m type == "Block") ifTrue { return m value(model, xt, yt) }
+        mo = Dict clone
+        (o has("positive")) ifTrue { mo set("positive", o get("positive")) }
+        (o has("average")) ifTrue { mo set("average", o get("average")) }
+        (m == "accuracy") ifTrue { return LearnMetrics accuracy(yt, model predict(xt)) }
+        (m == "precision") ifTrue { return LearnMetrics precision(yt, model predict(xt), mo) }
+        (m == "recall") ifTrue { return LearnMetrics recall(yt, model predict(xt), mo) }
+        (m == "f1") ifTrue { return LearnMetrics f1(yt, model predict(xt), mo) }
+        (m == "rocAuc") ifTrue {
+            classes = model classes
+            po = Dict clone
+            (o has("positive")) ifTrue { po set("positive", o get("positive")) }
+            pos = LearnMetrics _positive(classes, po, who)
+            col = (LearnData classIndex(classes)) get(LearnData key(pos))
+            (col == nil) ifTrue { raise(who + ": the positive class " + pos toString + " was not in a fold's training labels") }
+            scores = (model predictProba(xt)) map { |row| row at(col) }
+            return LearnMetrics rocAuc(yt, scores, #{positive: pos})
+        }
+        (m == "logLoss") ifTrue { return LearnMetrics logLoss(yt, model predictProba(xt), #{classes: model classes}) }
+        (m == "mse") ifTrue { return LearnMetrics mse(yt, model predict(xt)) }
+        (m == "rmse") ifTrue { return LearnMetrics rmse(yt, model predict(xt)) }
+        (m == "mae") ifTrue { return LearnMetrics mae(yt, model predict(xt)) }
+        LearnMetrics r2(yt, model predict(xt))
+    }
+
+    _testFraction(t, n, who) {
+        (t type != "Number") ifTrue { raise(who + ": test must be a fraction or a number of rows") }
+        ((t > 0) && (t < 1)) ifTrue { return t }
+        ((t >= 1) && (t < n) && (t == t toInt)) ifTrue { return t toFloat / n }
+        raise(who + ": test must be a fraction between 0 and 1, or a number of rows from 1 to ${n - 1}, not " + t toString)
+    }
+
+    _count(n, who) {
+        (n == nil) ifTrue { raise(who + ": expected a number of rows") }
+        (n type == "Number") ifTrue { return n toInt }
+        (n type == "Array") ifTrue { return n size }
+        (n hasMethod("rows")) ifTrue { return n rows }
+        raise(who + ": expected a number of rows, or the rows, not " + n type)
+    }
+
+    _k(o, count, who) {
+        k = o get("k") ?? 5
+        ((k type != "Number") || (k != k toInt) || (k < 2) || (k > count)) ifTrue {
+            raise(who + ": k must be a whole number from 2 to the number of rows (${count}), not " + k toString)
+        }
+        k toInt
+    }
+
+    // the row indices of each class, classes in sorted order
+    _byClass(ys) {
+        classes = LearnData classes(ys)
+        index = LearnData classIndex(classes)
+        members = classes map { |c| [] }
+        ys size times { |i| (members at(index get(LearnData key(ys at(i))))) append(i) }
+        members
+    }
+
+    _iota(n) {
+        out = []
+        n times { |i| out append(i) }
+        out
+    }
+
+    // [[train, test], ...] from each row's fold number, indices ascending
+    _folds(fold, k) {
+        out = []
+        k times { |f|
+            train = []
+            test = []
+            fold size times { |i| ((fold at(i) == f) ifTrue { test } ifFalse { train }) append(i) }
+            out append([train, test])
+        }
+        out
+    }
+}

@@ -1,0 +1,159 @@
+// Runs the examples in README.md (and docs/*.md, if there are any), so the
+// docs stay true.
+// Run it from the brick's directory:
+//   clay tests/test_docs.clay
+//
+// For each ```clay block:
+//   - it runs as a program of its own, with import("learn") added, and
+//     must succeed;
+//   - a line ending in `// => value` must give that value: the expression
+//     before the comment, printed as println would (nil as "nil");
+//   - a ```text block right after it must be exactly what it prints.
+// A ```clay continue block runs after the blocks before it (back to the last
+// plain ```clay block), as one program; only its own output is compared.
+// ```clay norun blocks (needing files, other bricks or a window) are skipped.
+import("stdlib/test")
+
+DocTest = Object clone {
+    // what the docs' output follows in each program run
+    marker = "@@doc-block-output@@"
+
+    root() {
+        (File exists("brick.json")) ifTrue { return "." }
+        (File exists("../brick.json")) ifTrue { return ".." }
+        raise("run the doc tests from the brick's directory")
+    }
+
+    // [line, lines, continues, expected output or nil] for each block
+    blocks(path) {
+        lines = (File read(path)) split("\n")
+        n = lines size
+        out = []
+        i = 0
+        { i < n } whileTrue {
+            fence = (lines at(i)) trim
+            ((fence == "```clay") || (fence == "```clay continue")) ifTrue {
+                start = i + 2      // the first code line, counted from 1
+                body = []
+                i = i + 1
+                { (i < n) && (((lines at(i)) trim) != "```") } whileTrue {
+                    body append(lines at(i))
+                    i = i + 1
+                }
+                expected = nil
+                j = i + 1
+                { (j < n) && (((lines at(j)) trim) == "") } whileTrue { j = j + 1 }
+                ((j < n) && (((lines at(j)) trim) == "```text")) ifTrue {
+                    exp = []
+                    j = j + 1
+                    { (j < n) && (((lines at(j)) trim) != "```") } whileTrue {
+                        exp append(lines at(j))
+                        j = j + 1
+                    }
+                    expected = exp join("\n")
+                }
+                out append([start, body, fence == "```clay continue", expected])
+            }
+            i = i + 1
+        }
+        out
+    }
+
+    // A Clay String literal holding s
+    quote(s) {
+        q = s replace("\\", "\\\\")
+        q = q replace("\"", "\\\"")
+        // a dollar sign then a brace would interpolate: split the literal there
+        db = "$" + "{"
+        q = q replace(db, "$\" + \"" + "{")
+        "\"" + q + "\""
+    }
+
+    // The block's lines, each `expr // => value` turned into a check
+    withChecks(start, body) {
+        out = []
+        body size times { |k|
+            line = body at(k)
+            at = line indexOf(" // => ")
+            ((at == nil) || (at < 0)) ifTrue { out append(line) } ifFalse {
+                code = line slice(0, at)
+                lead = 0
+                { (lead < code length) && ((code at(lead)) == " ") } whileTrue { lead = lead + 1 }
+                indent = code slice(0, lead)
+                ((code trim) startsWith("//")) ifTrue { out append(line) } ifFalse {
+                    want = (line slice(at + 7)) trim
+                    out append(indent + "__docCheck(" + (start + k) toString + ", (" + code trim + "), " + self quote(want) + ")")
+                }
+            }
+        }
+        out join("\n")
+    }
+
+    prelude() {
+        "import(\"learn\")\n" +
+        "__docCheck = { |line, value, want|\n" +
+        "    got = (value == nil) ifTrue { \"nil\" } ifFalse { value toString }\n" +
+        "    (got != want) ifTrue {\n" +
+        "        Console error(\"line \" + line toString + \": expected \" + want + \" but got \" + got + \"\\n\")\n" +
+        "        System exit(1)\n" +
+        "    }\n" +
+        "}\n"
+    }
+
+    // trailing spaces, \r line ends and final blank lines don't count
+    tidy(text) {
+        lines = ((text replace("\r\n", "\n")) split("\n")) map { |l| l trimRight }
+        { (lines size > 0) && ((lines last) == "") } whileTrue { lines pop }
+        lines join("\n")
+    }
+
+    // Runs one program; returns its output after the marker
+    run(program) {
+        dir = self root + "/.doctest"
+        (File exists(dir)) ifFalse { File mkdir(dir) }
+        path = dir + "/block.clay"
+        File write(path, program)
+        r = Process run([System executable, path])
+        File delete(path)
+        (r exitCode != 0) ifTrue {
+            raise("failed:\n" + r stderr + r stdout)
+        }
+        // Windows writes \r\n line ends: make them \n before looking
+        out = r stdout replace("\r\n", "\n")
+        at = out indexOf(marker)
+        ((at == nil) || (at < 0)) ifTrue { return "" }
+        out slice(at + marker length + 1)
+    }
+
+    file(path) {
+        before = ""          // the earlier blocks a continue block builds on
+        (self blocks(path)) each { |b|
+            [start, body, continues, expected] = b
+            code = self withChecks(start, body)
+            continues ifFalse { before = "" }
+            program = self prelude + before + "\nConsole print(\"" + marker + "\\n\")\n" + code + "\n"
+            name = (path replace(self root + "/", "")) + ":" + start toString
+            Test it(name) {
+                got = self run(program)
+                (expected != nil) ifTrue {
+                    (self tidy(got) == self tidy(expected)) ifFalse {
+                        raise("printed:\n" + self tidy(got) + "\nbut the docs show:\n" + self tidy(expected))
+                    }
+                }
+            }
+            before = before + "\n" + code
+        }
+    }
+}
+
+root = DocTest root
+Test describe("README") { DocTest file(root + "/README.md") }
+(File exists(root + "/docs")) ifTrue {
+    (File listDir(root + "/docs")) each { |f|
+        (f endsWith(".md")) ifTrue {
+            Test describe("docs/" + f) { DocTest file(root + "/docs/" + f) }
+        }
+    }
+}
+File delete(root + "/.doctest")
+Test run

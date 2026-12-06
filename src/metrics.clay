@@ -1,0 +1,367 @@
+// LearnMetrics: scores from true values and predictions, whatever model made
+// them (Learn accuracy, Learn f1, Learn rocAuc, Learn mse, ...).
+//
+// y and p are Arrays (a Series, or one-hot or one-column rows, work too).
+// For precision, recall and f1 on two classes, the positive class is 1 when
+// the labels are 0 and 1, true when they are booleans, and otherwise must be
+// given: #{positive: "yes"}. With more classes, give average: "macro"
+// (each class counts the same), "weighted" (by how many true labels it has)
+// or "micro" (every prediction counts the same).
+
+LearnMetrics = Object clone {
+    // ---- classification ----
+
+    accuracy(y, p) {
+        pr = self _pair(y, p, "Learn accuracy")
+        ys = pr at(0)
+        ps = pr at(1)
+        hits = 0
+        ys size times { |i| (ys at(i) == ps at(i)) ifTrue { hits = hits + 1 } }
+        hits toFloat / ys size
+    }
+
+    // #{labels, matrix}: matrix at(a) at(b) counts the rows whose true label
+    // is labels at(a) and predicted label labels at(b). labels: the classes
+    // in y and p, sorted, or opts' labels
+    confusionMatrix(y, p, opts = nil) {
+        o = LearnData options(opts, ["labels"], "Learn confusionMatrix")
+        pr = self _pair(y, p, "Learn confusionMatrix")
+        ys = pr at(0)
+        ps = pr at(1)
+        labels = o get("labels") ?? (LearnData classes(ys + ps))
+        index = LearnData classIndex(labels)
+        matrix = labels map { |a| labels map { |b| 0 } }
+        ys size times { |i|
+            a = index get(LearnData key(ys at(i)))
+            b = index get(LearnData key(ps at(i)))
+            ((a != nil) && (b != nil)) ifTrue {
+                row = matrix at(a)
+                row setAt(b, row at(b) + 1)
+            }
+        }
+        #{labels: labels, matrix: matrix}
+    }
+
+    precision(y, p, opts = nil) { self _averaged(y, p, opts, "Learn precision", 0) }
+    recall(y, p, opts = nil) { self _averaged(y, p, opts, "Learn recall", 1) }
+    f1(y, p, opts = nil) { self _averaged(y, p, opts, "Learn f1", 2) }
+
+    // A table of each class's precision, recall, f1 and support (true
+    // labels), then accuracy and the macro and weighted averages, as text
+    report(y, p) {
+        pr = self _pair(y, p, "Learn report")
+        ys = pr at(0)
+        ps = pr at(1)
+        stats = self _perClass(ys, ps)
+        labels = stats at(0)
+        rows = []
+        labels size times { |i|
+            s = (stats at(1)) at(i)
+            rows append([labels at(i) toString, self _fmt(s at(0)), self _fmt(s at(1)), self _fmt(s at(2)), (s at(3)) toString])
+        }
+        n = ys size
+        acc = self accuracy(ys, ps)
+        mac = self _combine(stats, "macro")
+        wtd = self _combine(stats, "weighted")
+        tail = [
+            ["accuracy", "", "", self _fmt(acc), n toString],
+            ["macro avg", self _fmt(mac at(0)), self _fmt(mac at(1)), self _fmt(mac at(2)), n toString],
+            ["weighted avg", self _fmt(wtd at(0)), self _fmt(wtd at(1)), self _fmt(wtd at(2)), n toString]
+        ]
+        head = ["", "precision", "recall", "f1", "support"]
+        all = [head] + rows + tail
+        widths = head map { |h| 0 }
+        all each { |r| 5 times { |c| ((r at(c)) length > widths at(c)) ifTrue { widths setAt(c, (r at(c)) length) } } }
+        line = { |r|
+            parts = [(r at(0)) padRight(widths at(0))]
+            (1..4) each { |c| parts append((r at(c)) padLeft(widths at(c))) }
+            (parts join("  ")) trimRight
+        }
+        out = [line(head)]
+        rows each { |r| out append(line(r)) }
+        out append("")
+        tail each { |r| out append(line(r)) }
+        (out join("\n")) + "\n"
+    }
+
+    // #{fpr, tpr, thresholds, auc}: the ROC curve of scores (higher: more
+    // likely positive) against the true labels. Point i counts every row
+    // scoring at least thresholds at(i) as positive; the first point, (0, 0),
+    // has threshold nil. scores may be predictProba's rows of two
+    // probabilities: the second, the positive class's, is used.
+    rocCurve(y, scores, opts = nil) {
+        who = "Learn rocCurve"
+        o = LearnData options(opts, ["positive"], who)
+        ys = LearnData labels(y, nil, who)
+        ss = self _scores(scores, ys size, who)
+        pos = self _positive(LearnData classes(ys), o, who)
+        isPos = ys map { |v| v == pos }
+        np = (isPos filter { |b| b }) size
+        nn = ys size - np
+        ((np == 0) || (nn == 0)) ifTrue { raise(who + ": y needs both positive and negative labels") }
+        order = self _orderDesc(ss)
+        fpr = [0.0]
+        tpr = [0.0]
+        thresholds = [nil]
+        tp = 0
+        fp = 0
+        i = 0
+        n = order size
+        { i < n } whileTrue {
+            t = ss at(order at(i))
+            { (i < n) && (ss at(order at(i)) == t) } whileTrue {
+                (isPos at(order at(i))) ifTrue { tp = tp + 1 } ifFalse { fp = fp + 1 }
+                i = i + 1
+            }
+            fpr append(fp toFloat / nn)
+            tpr append(tp toFloat / np)
+            thresholds append(t)
+        }
+        auc = 0.0
+        (fpr size - 1) times { |k|
+            auc = auc + (fpr at(k + 1) - fpr at(k)) * (tpr at(k + 1) + tpr at(k)) / 2.0
+        }
+        #{fpr: fpr, tpr: tpr, thresholds: thresholds, auc: auc}
+    }
+
+    // The area under the ROC curve: the chance that a random positive row
+    // scores above a random negative one (0.5: no better than chance)
+    rocAuc(y, scores, opts = nil) { (self rocCurve(y, scores, opts)) get("auc") }
+
+    // The mean of -log(the probability given to the true class); proba is
+    // predictProba's rows, in the order of opts' classes (default: the
+    // classes in y), or for two classes one probability per row, of the
+    // positive class. Probabilities are clipped to 1e-7..1 - 1e-7.
+    logLoss(y, proba, opts = nil) {
+        who = "Learn logLoss"
+        o = LearnData options(opts, ["classes", "positive"], who)
+        ys = LearnData labels(y, nil, who)
+        ((proba == nil) || (proba type != "Array") || (proba size != ys size)) ifTrue {
+            raise(who + ": expected one probability row for each of the ${ys size} labels")
+        }
+        classes = o get("classes") ?? (LearnData classes(ys))
+        rows = proba
+        ((proba at(0)) type == "Number") ifTrue {
+            pos = self _positive(classes, o, who)
+            (classes size != 2) ifTrue { raise(who + ": one probability per row needs two classes") }
+            first = (classes at(0) == pos) ifTrue { 1 } ifFalse { 0 }
+            rows = proba map { |q| (first == 1) ifTrue { [q, 1 - q] } ifFalse { [1 - q, q] } }
+        }
+        index = LearnData classIndex(classes)
+        eps = 0.0000001
+        total = 0.0
+        ys size times { |i|
+            c = index get(LearnData key(ys at(i)))
+            (c == nil) ifTrue { raise(who + ": label '" + (ys at(i)) toString + "' is not one of the classes") }
+            row = rows at(i)
+            (row size != classes size) ifTrue { raise(who + ": row ${i} has ${row size} probabilities for ${classes size} classes") }
+            q = Math clamp(row at(c), eps, 1 - eps)
+            total = total - Math log(q)
+        }
+        total / ys size
+    }
+
+    // ---- regression ----
+
+    mse(y, p) {
+        pr = self _numbers(y, p, "Learn mse")
+        ys = pr at(0)
+        ps = pr at(1)
+        s = 0.0
+        ys size times { |i| s = s + (ys at(i) - ps at(i)) * (ys at(i) - ps at(i)) }
+        s / ys size
+    }
+
+    rmse(y, p) { Math sqrt(self mse(y, p)) }
+
+    mae(y, p) {
+        pr = self _numbers(y, p, "Learn mae")
+        ys = pr at(0)
+        ps = pr at(1)
+        s = 0.0
+        ys size times { |i| s = s + (ys at(i) - ps at(i)) abs }
+        s / ys size
+    }
+
+    // 1 - (squared error) / (squared spread of y about its mean): 1 is
+    // perfect, 0 no better than predicting the mean, below 0 worse
+    r2(y, p) {
+        pr = self _numbers(y, p, "Learn r2")
+        ys = pr at(0)
+        ps = pr at(1)
+        m = LearnData mean(ys)
+        res = 0.0
+        tot = 0.0
+        ys size times { |i|
+            res = res + (ys at(i) - ps at(i)) * (ys at(i) - ps at(i))
+            tot = tot + (ys at(i) - m) * (ys at(i) - m)
+        }
+        (tot == 0) ifTrue { return (res == 0) ifTrue { 1.0 } ifFalse { 0.0 } }
+        1 - res / tot
+    }
+
+    // ---- helpers ----
+
+    _pair(y, p, who) {
+        ys = LearnData labels(y, nil, who)
+        ps = LearnData labels(p, nil, who)
+        (ys size != ps size) ifTrue { raise(who + ": ${ys size} true labels but ${ps size} predictions") }
+        (ys size == 0) ifTrue { raise(who + ": no labels") }
+        [ys, ps]
+    }
+
+    _numbers(y, p, who) {
+        ys = LearnData numbers(y, nil, who)
+        ps = LearnData numbers(p, nil, who)
+        (ys size != ps size) ifTrue { raise(who + ": ${ys size} true values but ${ps size} predictions") }
+        (ys size == 0) ifTrue { raise(who + ": no values") }
+        [ys, ps]
+    }
+
+    // The positive class of two: opts' positive, else 1 for 0/1 labels and
+    // true for booleans
+    _positive(classes, o, who) {
+        (o has("positive")) ifTrue { return o get("positive") }
+        binary01 = (classes filter { |c| (c != 0) && (c != 1) }) size == 0
+        bools = (classes filter { |c| c type != "Boolean" }) size == 0
+        binary01 ifTrue { return 1 }
+        bools ifTrue { return true }
+        raise(who + ": give positive, the class that counts as positive (the labels are " + classes toString + ")")
+    }
+
+    // [labels, [[precision, recall, f1, support], ...]] for each class in y or p
+    _perClass(ys, ps) {
+        labels = LearnData classes(ys + ps)
+        index = LearnData classIndex(labels)
+        tp = labels map { |c| 0 }
+        fp = labels map { |c| 0 }
+        fn = labels map { |c| 0 }
+        support = labels map { |c| 0 }
+        ys size times { |i|
+            a = index get(LearnData key(ys at(i)))
+            b = index get(LearnData key(ps at(i)))
+            support setAt(a, support at(a) + 1)
+            (a == b) ifTrue { tp setAt(a, tp at(a) + 1) } ifFalse {
+                fp setAt(b, fp at(b) + 1)
+                fn setAt(a, fn at(a) + 1)
+            }
+        }
+        stats = []
+        labels size times { |i|
+            stats append(self _prf(tp at(i), fp at(i), fn at(i)) + [support at(i)])
+        }
+        [labels, stats, [tp, fp, fn]]
+    }
+
+    // [precision, recall, f1]; a ratio with nothing to count is 0
+    _prf(tp, fp, fn) {
+        pr = ((tp + fp) == 0) ifTrue { 0.0 } ifFalse { tp toFloat / (tp + fp) }
+        rc = ((tp + fn) == 0) ifTrue { 0.0 } ifFalse { tp toFloat / (tp + fn) }
+        f = ((pr + rc) == 0) ifTrue { 0.0 } ifFalse { 2 * pr * rc / (pr + rc) }
+        [pr, rc, f]
+    }
+
+    // [precision, recall, f1] over every class: macro, weighted or micro
+    _combine(stats, how) {
+        per = stats at(1)
+        (how == "micro") ifTrue {
+            counts = stats at(2)
+            sum = { |a| a reduce(0) { |s, v| s + v } }
+            return self _prf(sum(counts at(0)), sum(counts at(1)), sum(counts at(2)))
+        }
+        out = [0.0, 0.0, 0.0]
+        total = 0
+        per each { |s|
+            w = (how == "weighted") ifTrue { s at(3) } ifFalse { 1 }
+            total = total + w
+            3 times { |q| out setAt(q, out at(q) + w * (s at(q))) }
+        }
+        (total == 0) ifTrue { return [0.0, 0.0, 0.0] }
+        out map { |v| v / total }
+    }
+
+    // which: 0 precision, 1 recall, 2 f1
+    _averaged(y, p, opts, who, which) {
+        o = LearnData options(opts, ["positive", "average"], who)
+        pr = self _pair(y, p, who)
+        stats = self _perClass(pr at(0), pr at(1))
+        avg = o get("average") ?? "binary"
+        (avg == "binary") ifTrue {
+            labels = stats at(0)
+            (labels size > 2) ifTrue {
+                raise(who + ": ${labels size} classes: give average (macro, weighted or micro)")
+            }
+            pos = self _positive(labels, o, who)
+            i = (LearnData classIndex(labels)) get(LearnData key(pos))
+            (i == nil) ifTrue { return 0.0 }
+            return ((stats at(1)) at(i)) at(which)
+        }
+        (["macro", "weighted", "micro"] contains(avg)) ifFalse {
+            raise(who + ": average must be binary, macro, weighted or micro, not " + avg toString)
+        }
+        (self _combine(stats, avg)) at(which)
+    }
+
+    _scores(scores, n, who) {
+        ss = scores
+        ((ss != nil) && (ss type != "Array") && (ss hasMethod("toArray"))) ifTrue { ss = ss toArray }
+        ((ss == nil) || (ss type != "Array") || (ss size != n)) ifTrue {
+            raise(who + ": expected ${n} scores, one for each label")
+        }
+        ss map { |s|
+            ((s != nil) && (s type == "Array")) ifTrue {
+                (s size == 2) ifTrue { s at(1) } ifFalse {
+                    (s size == 1) ifTrue { s at(0) } ifFalse {
+                        raise(who + ": a row of ${s size} probabilities: give the positive class's column")
+                    }
+                }
+            } ifFalse {
+                ((s == nil) || (s type != "Number")) ifTrue { raise(who + ": the score '" + s toString + "' is not a number") }
+                s
+            }
+        }
+    }
+
+    // The indices of values from largest to smallest (a stable merge sort)
+    _orderDesc(values) {
+        idx = []
+        values size times { |i| idx append(i) }
+        self _mergeDesc(idx, values)
+    }
+
+    _mergeDesc(idx, values) {
+        (idx size <= 1) ifTrue { return idx }
+        mid = idx size / 2
+        a = self _mergeDesc(idx slice(0, mid), values)
+        b = self _mergeDesc(idx slice(mid, idx size), values)
+        out = []
+        i = 0
+        j = 0
+        { (i < a size) && (j < b size) } whileTrue {
+            (values at(b at(j)) > values at(a at(i))) ifTrue {
+                out append(b at(j))
+                j = j + 1
+            } ifFalse {
+                out append(a at(i))
+                i = i + 1
+            }
+        }
+        { i < a size } whileTrue {
+            out append(a at(i))
+            i = i + 1
+        }
+        { j < b size } whileTrue {
+            out append(b at(j))
+            j = j + 1
+        }
+        out
+    }
+
+    // v to two decimals
+    _fmt(v) {
+        r = Math round(v * 100) toInt
+        whole = r / 100
+        frac = r % 100
+        whole toString + "." + (frac toString padLeft(2, "0"))
+    }
+}

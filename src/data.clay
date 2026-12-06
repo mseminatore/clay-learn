@@ -1,0 +1,159 @@
+// LearnData: the checks and conversions every part of the learn brick shares.
+//
+// Inputs are Arrays of rows of numbers, one row per sample. Anything with
+// toMatrix (a DataFrame) or toArray (an AnnData) is turned into one. Labels
+// are an Array of any values (numbers, strings, booleans); a Series or a
+// one-column table works too, and one-hot rows ([0, 1, 0]) count as the
+// index of their largest value, so ann's targets can be used as they are.
+
+LearnData = Object clone {
+    // x as an Array of rows, all the same length, of numbers (or nil, when
+    // allowNil: the imputer's input)
+    rows(x, who, allowNil = false) {
+        (x == nil) ifTrue { raise(who + ": no data (expected an Array of rows)") }
+        rs = x
+        (x type != "Array") ifTrue {
+            ok = false
+            (x hasMethod("toMatrix")) ifTrue {
+                rs = x toMatrix
+                ok = true
+            }
+            (ok not && (x hasMethod("toArray"))) ifTrue {
+                rs = x toArray
+                ok = true
+            }
+            ok ifFalse { raise(who + ": expected an Array of rows, got " + x type) }
+        }
+        (rs size == 0) ifTrue { raise(who + ": no rows") }
+        d = nil
+        rs size times { |i|
+            r = rs at(i)
+            ((r == nil) || (r type != "Array")) ifTrue { raise(who + ": row ${i} is not an Array of numbers") }
+            (d == nil) ifTrue { d = r size }
+            (r size != d) ifTrue { raise(who + ": row ${i} has ${r size} values, but row 0 has ${d}") }
+            r each { |v|
+                (v == nil) ifTrue {
+                    allowNil ifFalse { raise(who + ": row ${i} has a nil (fill it first: Learn knnImputer, or DataFrame fillNil)") }
+                } ifFalse {
+                    (v type != "Number") ifTrue { raise(who + ": row ${i} has '" + v toString + "', not a number") }
+                }
+            }
+        }
+        rs
+    }
+
+    // y as an Array of labels, n of them (n nil: any number)
+    labels(y, n, who) {
+        (y == nil) ifTrue { raise(who + ": no labels") }
+        ys = y
+        (y type != "Array") ifTrue {
+            (y hasMethod("toArray")) ifFalse { raise(who + ": expected an Array of labels, got " + y type) }
+            ys = y toArray
+        }
+        ys = ys map { |v|
+            ((v != nil) && (v type == "Array")) ifTrue {
+                (v size == 1) ifTrue { v at(0) } ifFalse { LearnData argmax(v) }
+            } ifFalse { v }
+        }
+        ((n != nil) && (ys size != n)) ifTrue { raise(who + ": ${ys size} labels for ${n} rows") }
+        ys size times { |i| (ys at(i) == nil) ifTrue { raise(who + ": label ${i} is nil") } }
+        ys
+    }
+
+    // y as numbers, for regression
+    numbers(y, n, who) {
+        ys = self labels(y, n, who)
+        ys each { |v| (v type != "Number") ifTrue { raise(who + ": the target '" + v toString + "' is not a number") } }
+        ys
+    }
+
+    // A Dict key for a value: equal values (3 and 3.0 too) get equal keys
+    key(v) {
+        t = v type
+        (t == "Number") ifTrue { return "n" + v toString }
+        (t == "String") ifTrue { return "s" + v }
+        (t == "Boolean") ifTrue { return "b" + v toString }
+        "o" + v toString
+    }
+
+    // -1, 0 or 1: numbers by value, strings byte by byte, false before true;
+    // values of different types by type name
+    compare(a, b) {
+        (a == b) ifTrue { return 0 }
+        ta = a type
+        tb = b type
+        (ta != tb) ifTrue { return (ta < tb) ifTrue { -1 } ifFalse { 1 } }
+        (ta == "Boolean") ifTrue { return (a == false) ifTrue { -1 } ifFalse { 1 } }
+        ((ta == "Number") || (ta == "String")) ifTrue { return (a < b) ifTrue { -1 } ifFalse { 1 } }
+        sa = a toString
+        sb = b toString
+        (sa == sb) ifTrue { 0 } ifFalse { (sa < sb) ifTrue { -1 } ifFalse { 1 } }
+    }
+
+    // The distinct values, sorted
+    classes(values) {
+        seen = Dict clone
+        out = []
+        values each { |v|
+            k = LearnData key(v)
+            (seen has(k)) ifFalse {
+                seen set(k, true)
+                // insertion: class lists are short
+                i = out size
+                out append(v)
+                { (i > 0) && (LearnData compare(out at(i - 1), v) > 0) } whileTrue {
+                    out setAt(i, out at(i - 1))
+                    i = i - 1
+                }
+                out setAt(i, v)
+            }
+        }
+        out
+    }
+
+    // Dict of each class's key to its index in classes
+    classIndex(classes) {
+        d = Dict clone
+        classes size times { |i| d set(LearnData key(classes at(i)), i) }
+        d
+    }
+
+    // The index of the largest value (the first, on a tie)
+    argmax(values) {
+        best = 0
+        values size times { |i| (values at(i) > values at(best)) ifTrue { best = i } }
+        best
+    }
+
+    mean(values) {
+        (values size == 0) ifTrue { return nil }
+        (values reduce(0.0) { |a, v| a + v }) / values size
+    }
+
+    // the population's standard deviation
+    std(values) {
+        m = self mean(values)
+        (m == nil) ifTrue { return nil }
+        Math sqrt((values reduce(0.0) { |a, v| a + (v - m) * (v - m) }) / values size)
+    }
+
+    // The rows of x at the given indices
+    take(x, indices) { indices map { |i| x at(i) } }
+
+    // Whether a model is a classifier (has classes)
+    isClassifier(model) {
+        (model hasMethod("isClassifier")) ifTrue { model isClassifier } ifFalse { model hasMethod("classes") }
+    }
+
+    // opts as a Dict, refusing keys not in allowed
+    options(opts, allowed, who) {
+        (opts == nil) ifTrue { return Dict clone }
+        (opts type != "Dict") ifTrue { raise(who + ": expected a Dict of options, got " + opts type) }
+        opts keys each { |k|
+            (allowed contains(k)) ifFalse {
+                raise(who + ": unknown option '" + k + "' (" + allowed join(", ") + ")")
+            }
+        }
+        opts
+    }
+}

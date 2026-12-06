@@ -1,0 +1,58 @@
+// LearnRandom: a small seeded random number generator, so splits, folds and
+// the stratified baseline can repeat exactly (Math random has no seed).
+//
+//   r = LearnRandom new(42)
+//   r float          // in [0, 1)
+//   r below(10)      // an integer in 0..9
+//
+// The Park-Miller "minimal standard" generator (multiplier 48271, modulus
+// 2^31 - 1), as the dataframe brick uses: plenty for shuffling, not for
+// anything secret.
+
+LearnRandom = Object clone {
+    _state = 1
+
+    // seed: any integer (nil: from Math random)
+    init(seed = nil) {
+        s = (seed == nil) ifTrue { (Math random * 2147483646) toInt } ifFalse { seed toInt }
+        s = s % 2147483647
+        (s < 0) ifTrue { s = s + 2147483647 }
+        (s == 0) ifTrue { s = 1 }
+        _state = s
+    }
+
+    // the next integer in 1..2^31 - 2
+    next() {
+        _state = (_state * 48271) % 2147483647
+        _state
+    }
+
+    float() { (self next - 1) toFloat / 2147483646 }
+
+    // an integer in 0..n-1
+    below(n) {
+        (n <= 0) ifTrue { raise("LearnRandom below: n must be positive") }
+        (self next - 1) % n
+    }
+
+    // a new Array with the items in random order (Fisher-Yates)
+    shuffled(items) {
+        out = [] + items
+        i = out size - 1
+        { i > 0 } whileTrue {
+            j = self below(i + 1)
+            t = out at(i)
+            out setAt(i, out at(j))
+            out setAt(j, t)
+            i = i - 1
+        }
+        out
+    }
+
+    // 0..n-1 in random order
+    order(n) {
+        out = []
+        n times { |i| out append(i) }
+        self shuffled(out)
+    }
+}

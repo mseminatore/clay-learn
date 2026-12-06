@@ -1,0 +1,59 @@
+// learn -- machine learning for Clay beyond neural networks: k-nearest
+// neighbours, baselines, scaling and imputing, metrics, splits,
+// cross-validation and grid search, and an adapter that brings ann's
+// networks into all of it.
+//
+// Usage:
+//   import("learn")
+//
+//   [xTrain, xTest, yTrain, yTest] = Learn split(x, y, #{seed: 1, stratify: true})
+//   knn = Learn knnClassifier(#{k: 5}) fit(xTrain, yTrain)
+//   Learn accuracy(yTest, knn predict(xTest)) println
+//
+// Learn makes everything; the objects it makes are LearnKnn, LearnScaler,
+// LearnPipeline and so on. Data are Arrays of rows of numbers (a DataFrame
+// or an AnnData works too), labels an Array of any values.
+
+import("data.clay")
+import("random.clay")
+import("neighbors.clay")
+import("prep.clay")
+import("metrics.clay")
+import("select.clay")
+import("ann.clay")
+
+Learn = Object clone {
+    // ---- models ----
+    knnClassifier(opts = nil) { LearnKnn _make(true, opts) }
+    knnRegressor(opts = nil) { LearnKnn _make(false, opts) }
+    baseline(opts = nil) { LearnBaseline _make(opts) }
+    annClassifier(build, opts = nil) { LearnAnn _make(build, opts) }
+
+    // ---- preparing rows ----
+    standardScaler() { LearnScaler _make("standard") }
+    minMaxScaler() { LearnScaler _make("minMax") }
+    knnImputer(opts = nil) { LearnKnnImputer _make(opts) }
+    pipeline(steps) { LearnPipeline _make(steps) }
+
+    // ---- metrics ----
+    accuracy(y, p) { LearnMetrics accuracy(y, p) }
+    confusionMatrix(y, p, opts = nil) { LearnMetrics confusionMatrix(y, p, opts) }
+    precision(y, p, opts = nil) { LearnMetrics precision(y, p, opts) }
+    recall(y, p, opts = nil) { LearnMetrics recall(y, p, opts) }
+    f1(y, p, opts = nil) { LearnMetrics f1(y, p, opts) }
+    report(y, p) { LearnMetrics report(y, p) }
+    rocCurve(y, scores, opts = nil) { LearnMetrics rocCurve(y, scores, opts) }
+    rocAuc(y, scores, opts = nil) { LearnMetrics rocAuc(y, scores, opts) }
+    logLoss(y, proba, opts = nil) { LearnMetrics logLoss(y, proba, opts) }
+    mse(y, p) { LearnMetrics mse(y, p) }
+    rmse(y, p) { LearnMetrics rmse(y, p) }
+    mae(y, p) { LearnMetrics mae(y, p) }
+    r2(y, p) { LearnMetrics r2(y, p) }
+
+    // ---- choosing models ----
+    split(x, y = nil, opts = nil) { LearnSelect split(x, y, opts) }
+    kFold(n, opts = nil) { LearnSelect kFold(n, opts) }
+    stratifiedKFold(y, opts = nil) { LearnSelect stratifiedKFold(y, opts) }
+    crossValidate(build, x, y, opts = nil) { LearnSelect crossValidate(build, x, y, opts) }
+    gridSearch(build, grid, x, y, opts = nil) { LearnSelect gridSearch(build, grid, x, y, opts) }
+}

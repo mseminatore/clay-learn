@@ -1,0 +1,441 @@
+// Tests for the learn brick. Run them from the brick's directory:
+//   clay tests/test_learn.clay
+// They use stdlib/test, which comes with Clay: `Test run` prints a summary
+// and exits with status 1 if any test failed.
+import("learn")
+import("stdlib/test")
+
+// A stand-in for the ann brick, enough for Learn annClassifier: a network
+// whose outputs are a fixed function of the first input, and that records
+// what it was trained on.
+Ann = Object clone {
+    seeds = []
+    seed(n) { seeds append(n) }
+}
+StubNet = Object clone {
+    _sizes = nil
+    trainedOn = nil
+    targets = nil
+    init(sizes) { _sizes = sizes }
+    sizes() { _sizes }
+    train(x, t) {
+        trainedOn = x
+        targets = t
+        0.1
+    }
+    // one output: the first input squashed into 0..1; several: most of the
+    // weight on output (first input mod outputs)
+    predictBatch(x) {
+        n = _sizes last
+        x map { |r|
+            (n == 1) ifTrue { [Math clamp(r at(0) / 10.0, 0.0, 1.0)] } ifFalse {
+                (0..(n - 1)) map { |j| (j == ((r at(0)) toInt % n)) ifTrue { 0.7 } ifFalse { 0.3 / (n - 1) } }
+            }
+        }
+    }
+}
+
+// two clusters, labelled a and b, and a point in between that is a
+xs = [[1, 1], [1, 2], [2, 1], [8, 8], [8, 9], [9, 8], [5, 5]]
+ys = ["a", "a", "a", "b", "b", "b", "a"]
+
+Test describe("knnClassifier") {
+    knn = Learn knnClassifier(#{k: 3}) fit(xs, ys)
+    Test it("predicts the most common label of the k nearest rows") {
+        Test assertEqual(knn predict([[0, 0], [9, 9], [5, 6]]), ["a", "b", "b"])
+        Test assertEqual(knn classes, ["a", "b"])
+        Test assertEqual(knn isClassifier, true)
+        Test assertEqual(knn k, 3)
+    }
+    Test it("gives each class's share of the neighbours") {
+        p = (knn predictProba([[5, 6]])) at(0)
+        Test assertEqual(p size, 2)
+        Test assertTrue((p at(0) - 0.3333333) abs < 0.0001)
+        Test assertTrue((p at(1) - 0.6666667) abs < 0.0001)
+    }
+    Test it("finds neighbours, nearest first, earlier rows first on ties") {
+        nb = knn neighbors([0, 0], 2)
+        Test assertEqual(nb at(0), [0, 1])
+        Test assertTrue(((nb at(1)) at(0) - 1.4142135) abs < 0.0001)
+        Test assertEqual(((knn neighbors([1, 1])) at(0)) size, 3)
+    }
+    Test it("weights by distance, exact matches alone") {
+        w = Learn knnClassifier(#{k: 7, weights: "distance"}) fit(xs, ys)
+        Test assertEqual(w predict([[8, 8]]), ["b"])
+        Test assertEqual(w predictProba([[8, 8]]), [[0, 1]])
+        // uniform over all 7 rows: a has 4 of them
+        Test assertEqual((Learn knnClassifier(#{k: 7}) fit(xs, ys)) predict([[8, 8]]), ["a"])
+    }
+    Test it("measures manhattan distance on request") {
+        m = Learn knnClassifier(#{k: 1, metric: "manhattan"}) fit(xs, ys)
+        Test assertEqual((m neighbors([0, 0], 1)) at(1), [2])
+    }
+    Test it("takes any labels, one-hot and one-column rows too") {
+        n = Learn knnClassifier(#{k: 1}) fit(xs, [0, 0, 0, 1, 1, 1, 0])
+        Test assertEqual(n predict([[9, 9]]), [1])
+        oh = Learn knnClassifier(#{k: 1}) fit(xs, [[1, 0], [1, 0], [1, 0], [0, 1], [0, 1], [0, 1], [1, 0]])
+        Test assertEqual(oh predict([[9, 9]]), [1])
+        Test assertEqual((Learn knnClassifier(#{k: 1}) fit(xs, [[0], [0], [0], [1], [1], [1], [0]])) predict([[9, 9]]), [1])
+        bools = Learn knnClassifier(#{k: 1}) fit(xs, [true, true, true, false, false, false, true])
+        Test assertEqual(bools classes, [false, true])
+    }
+    Test it("scores with accuracy") {
+        Test assertEqual(knn score(xs, ys), 1)
+        Test assertEqual(knn score([[5, 6], [0, 0]], ["a", "a"]), 0.5)
+    }
+    Test it("explains bad input") {
+        Test assertRaises({ Learn knnClassifier(#{k: 0}) })
+        Test assertRaises({ Learn knnClassifier(#{k: 2.5}) })
+        Test assertRaises({ Learn knnClassifier(#{weights: "heavy"}) })
+        Test assertRaises({ Learn knnClassifier(#{metric: "cosine"}) })
+        Test assertRaises({ Learn knnClassifier(#{kk: 3}) })
+        Test assertRaises({ Learn knnClassifier predict(xs) })
+        Test assertRaises({ Learn knnClassifier(#{k: 9}) fit(xs, ys) })
+        Test assertRaises({ Learn knnClassifier fit(xs, ["a"]) })
+        Test assertRaises({ Learn knnClassifier fit([[1, 2], [3]], [0, 1]) })
+        Test assertRaises({ Learn knnClassifier(#{k: 1}) fit([[1, nil]], [0]) })
+        Test assertRaises({ Learn knnClassifier(#{k: 1}) fit([["x"]], [0]) })
+        Test assertRaises({ knn predict([[1, 2, 3]]) })
+        Test assertRaises({ Learn knnRegressor(#{k: 1}) fit([[1]], [0]) predictProba([[1]]) })
+    }
+}
+
+Test describe("knnRegressor") {
+    reg = Learn knnRegressor(#{k: 2}) fit([[0], [1], [2], [3]], [0, 10, 20, 30])
+    Test it("predicts the mean of the nearest targets") {
+        Test assertEqual(reg predict([[1.5], [0]]), [15, 5])
+        Test assertEqual(reg isClassifier, false)
+    }
+    Test it("weights by distance") {
+        w = Learn knnRegressor(#{k: 2, weights: "distance"}) fit([[0], [3]], [0, 30])
+        Test assertEqual(w predict([[1]]), [10])
+        Test assertEqual(w predict([[3]]), [30])
+    }
+    Test it("scores with R² and refuses non-number targets") {
+        Test assertEqual(reg score([[1.5], [0.5]], [15, 5]), 1.0)
+        Test assertRaises({ Learn knnRegressor(#{k: 1}) fit([[1]], ["a"]) })
+        Test assertRaises({ reg classes })
+    }
+}
+
+Test describe("baseline") {
+    Test it("predicts the most frequent label, with the training shares") {
+        b = Learn baseline fit(xs, ys)
+        Test assertEqual(b predict([[0, 0], [9, 9]]), ["a", "a"])
+        p = (b predictProba([[0, 0]])) at(0)
+        Test assertTrue((p at(0) - 4.0 / 7) abs < 0.0001)
+        Test assertEqual(b score(xs, ys), 4.0 / 7)
+    }
+    Test it("draws labels in proportion, repeatably") {
+        b = Learn baseline(#{strategy: "stratified", seed: 2}) fit(xs, ys)
+        Test assertEqual(b predict(xs), b predict(xs))
+        Test assertEqual((b predict(xs)) size, 7)
+    }
+    Test it("predicts the mean or median for numbers") {
+        Test assertEqual((Learn baseline(#{strategy: "mean"}) fit([[0], [0], [0]], [1, 5, 3])) predict([[0]]), [3])
+        Test assertEqual((Learn baseline(#{strategy: "median"}) fit([[0], [0], [0]], [1, 5, 2])) predict([[0]]), [2])
+        Test assertEqual((Learn baseline(#{strategy: "median"}) fit([[0], [0]], [1, 4])) predict([[0]]), [2.5])
+        Test assertEqual((Learn baseline(#{strategy: "mean"})) isClassifier, false)
+    }
+    Test it("explains bad options") {
+        Test assertRaises({ Learn baseline(#{strategy: "mode"}) })
+        Test assertRaises({ Learn baseline predict(xs) })
+    }
+}
+
+Test describe("scalers") {
+    Test it("standardizes with the training rows' mean and std") {
+        sc = Learn standardScaler fit([[1, 10], [3, 10]])
+        Test assertEqual(sc transform([[2, 10], [3, 12]]), [[0, 0], [1, 2]])
+        Test assertEqual(sc means, [2, 10])
+        Test assertEqual(sc stds, [1, 0])
+    }
+    Test it("scales to 0..1 with the training range") {
+        mm = Learn minMaxScaler
+        Test assertEqual(mm fitTransform([[0, 5], [10, 5], [5, 5]]), [[0, 0], [1, 0], [0.5, 0]])
+        Test assertEqual(mm transform([[20, 6]]), [[2, 1]])
+        Test assertEqual(mm mins, [0, 5])
+        Test assertEqual(mm maxs, [10, 5])
+    }
+    Test it("keeps nil and leaves it out of the statistics") {
+        sc = Learn standardScaler fit([[1], [nil], [3]])
+        Test assertEqual(sc transform([[nil], [3]]), [[nil], [1]])
+    }
+    Test it("explains misuse") {
+        Test assertRaises({ Learn standardScaler transform([[1]]) })
+        Test assertRaises({ (Learn standardScaler fit([[1, 2]])) transform([[1]]) })
+        Test assertRaises({ Learn standardScaler mins })
+        Test assertRaises({ Learn standardScaler fit([[nil]]) })
+    }
+}
+
+Test describe("knnImputer") {
+    train = [[1, 2, 3], [2, 4, 6], [10, 20, 30], [nil, 3, 4]]
+    imp = Learn knnImputer(#{k: 2}) fit(train)
+    Test it("fills each nil from the nearest rows that have that column") {
+        out = imp transform([[1, nil, 3], [nil, nil, 29]])
+        Test assertEqual(out at(0), [1, 2.5, 3])
+        Test assertEqual(out at(1), [6, 12, 29])
+    }
+    Test it("uses the training means when nothing else is known") {
+        out = (imp transform([[nil, nil, nil]])) at(0)
+        Test assertTrue((out at(0) - 4.3333333) abs < 0.0001)
+        Test assertEqual(out at(1), 7.25)
+    }
+    Test it("leaves full rows as they are") {
+        Test assertEqual(imp transform([[5, 5, 5]]), [[5, 5, 5]])
+    }
+    Test it("weights by distance on request") {
+        w = Learn knnImputer(#{k: 2, weights: "distance"}) fit([[0, 0], [1, 10], [3, 30]])
+        Test assertEqual((w transform([[1, nil]])) at(0), [1, 10])
+    }
+    Test it("explains misuse") {
+        Test assertRaises({ Learn knnImputer transform([[1]]) })
+        Test assertRaises({ Learn knnImputer(#{k: 0}) })
+        Test assertRaises({ Learn knnImputer fit([[nil, 1], [nil, 2]]) })
+        Test assertRaises({ imp transform([[1, 2]]) })
+    }
+}
+
+Test describe("pipeline") {
+    Test it("fits each step on what the steps before give, then the model") {
+        p = Learn pipeline([Learn standardScaler, Learn knnClassifier(#{k: 3})]) fit(xs, ys)
+        Test assertEqual(p predict([[0, 0], [9, 9]]), ["a", "b"])
+        Test assertEqual(p classes, ["a", "b"])
+        Test assertEqual(p isClassifier, true)
+        Test assertEqual((p predictProba([[9, 9]])) at(0), [0, 1])
+        Test assertEqual((p steps) size, 2)
+        Test assertEqual((p transform([[2, 2]])) size, 1)
+    }
+    Test it("chains an imputer and a scaler") {
+        p = Learn pipeline([Learn knnImputer(#{k: 1}), Learn standardScaler, Learn knnClassifier(#{k: 1})])
+        p fit([[1, 1], [nil, 2], [9, 9], [8, nil]], ["a", "a", "b", "b"])
+        Test assertEqual(p predict([[nil, 8.5], [1, nil]]), ["b", "a"])
+    }
+    Test it("explains bad steps") {
+        Test assertRaises({ Learn pipeline([]) })
+        Test assertRaises({ Learn pipeline([Learn knnClassifier, Learn knnClassifier]) })
+        Test assertRaises({ Learn pipeline([Learn standardScaler]) })
+    }
+}
+
+Test describe("classification metrics") {
+    y = [1, 0, 1, 1]
+    p = [1, 1, 0, 1]
+    Test it("counts accuracy and the confusion matrix") {
+        Test assertEqual(Learn accuracy([1, 0, 1, 1], [1, 0, 0, 1]), 0.75)
+        cm = Learn confusionMatrix([1, 0, 1, 1], [1, 0, 0, 1])
+        Test assertEqual(cm get("labels"), [0, 1])
+        Test assertEqual(cm get("matrix"), [[1, 0], [1, 2]])
+        Test assertEqual((Learn confusionMatrix(["a"], ["b"], #{labels: ["b", "a"]})) get("matrix"), [[0, 0], [1, 0]])
+    }
+    Test it("gives precision, recall and f1 for the positive class") {
+        Test assertEqual(Learn precision(y, p), 2.0 / 3)
+        Test assertEqual(Learn recall(y, p), 2.0 / 3)
+        Test assertEqual(Learn f1(y, p), 2.0 / 3)
+        Test assertEqual(Learn precision(y, p, #{positive: 0}), 0)
+        Test assertEqual(Learn recall([true, false], [true, true]), 1)
+        Test assertEqual(Learn precision(["y", "n"], ["y", "y"], #{positive: "y"}), 0.5)
+        Test assertRaises({ Learn precision(["y", "n"], ["y", "y"]) })
+    }
+    Test it("averages over several classes") {
+        t = ["a", "b", "a", "c"]
+        q = ["a", "b", "b", "c"]
+        Test assertTrue((Learn precision(t, q, #{average: "macro"}) - 0.8333333) abs < 0.0001)
+        Test assertEqual(Learn precision(t, q, #{average: "weighted"}), 0.875)
+        Test assertEqual(Learn f1(t, q, #{average: "micro"}), 0.75)
+        Test assertRaises({ Learn f1(t, q) })
+        Test assertRaises({ Learn f1(t, q, #{average: "most"}) })
+    }
+    Test it("reports each class and the averages") {
+        lines = (Learn report(["a", "b", "a", "c"], ["a", "b", "b", "c"])) lines
+        Test assertEqual(lines at(0), "              precision  recall    f1  support")
+        Test assertEqual(lines at(1), "a                  1.00    0.50  0.67        2")
+        Test assertEqual(lines at(5), "accuracy                         0.75        4")
+        Test assertEqual(lines at(7), "weighted avg       0.88    0.75  0.75        4")
+    }
+    Test it("draws the ROC curve and its area") {
+        roc = Learn rocCurve([0, 0, 1, 1], [0.1, 0.4, 0.35, 0.8])
+        Test assertEqual(roc get("fpr"), [0, 0, 0.5, 0.5, 1])
+        Test assertEqual(roc get("tpr"), [0, 0.5, 0.5, 1, 1])
+        Test assertEqual(roc get("thresholds"), [nil, 0.8, 0.4, 0.35, 0.1])
+        Test assertEqual(roc get("auc"), 0.75)
+        Test assertEqual(Learn rocAuc([0, 1], [[0.9, 0.1], [0.2, 0.8]]), 1)
+        Test assertEqual(Learn rocAuc([0, 1, 0, 1], [0.5, 0.5, 0.5, 0.5]), 0.5)
+        Test assertEqual(Learn rocAuc(["n", "y"], [0.2, 0.1], #{positive: "y"}), 0)
+        Test assertRaises({ Learn rocAuc([1, 1], [0.2, 0.3]) })
+        Test assertRaises({ Learn rocAuc([0, 1], [0.2]) })
+    }
+    Test it("gives the log loss") {
+        Test assertTrue((Learn logLoss([0, 1], [[0.9, 0.1], [0.2, 0.8]]) - 0.1642520) abs < 0.0001)
+        Test assertTrue((Learn logLoss([0, 1], [0.1, 0.8]) - 0.1642520) abs < 0.0001)
+        Test assertTrue(Learn logLoss([0], [[0, 1]], #{classes: [0, 1]}) > 10)
+        Test assertRaises({ Learn logLoss([0, 1], [[1, 0, 0], [0, 1, 0]]) })
+    }
+    Test it("refuses predictions that don't line up") {
+        Test assertRaises({ Learn accuracy([1, 0], [1]) })
+        Test assertRaises({ Learn accuracy([], []) })
+        Test assertRaises({ Learn accuracy([1, nil], [1, 0]) })
+    }
+}
+
+Test describe("regression metrics") {
+    Test it("measures the errors and R²") {
+        Test assertEqual(Learn mse([1, 2, 3], [1, 2, 5]), 4.0 / 3)
+        Test assertEqual(Learn rmse([0, 0], [3, 3]), 3)
+        Test assertEqual(Learn mae([1, 2, 3], [2, 2, 1]), 1)
+        Test assertEqual(Learn r2([1, 2, 3], [1, 2, 3]), 1)
+        Test assertEqual(Learn r2([1, 2, 3], [2, 2, 2]), 0)
+        Test assertEqual(Learn r2([5, 5], [5, 5]), 1)
+        Test assertEqual(Learn r2([5, 5], [4, 5]), 0)
+        Test assertRaises({ Learn mse(["a"], [1]) })
+    }
+}
+
+Test describe("splits and folds") {
+    Test it("holds out a fraction or a number of rows, repeatably") {
+        s = Learn split(xs, ys, #{test: 2, seed: 3})
+        Test assertEqual((s at(0)) size, 5)
+        Test assertEqual((s at(1)) size, 2)
+        Test assertEqual((s at(3)) size, 2)
+        Test assertEqual(s, Learn split(xs, ys, #{test: 2, seed: 3}))
+        Test assertEqual((Learn split(xs, nil, #{test: 0.3, seed: 1})) size, 2)
+        // each row keeps its label
+        both = (s at(0)) + (s at(1))
+        labels = (s at(2)) + (s at(3))
+        both size times { |i| Test assertEqual(labels at(i), ys at(xs indexOf(both at(i)))) }
+    }
+    Test it("keeps the order without shuffling") {
+        s = Learn split(xs, ys, #{test: 2, shuffle: false})
+        Test assertEqual(s at(1), [[9, 8], [5, 5]])
+    }
+    Test it("keeps class shares with stratify") {
+        y = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1]
+        x = (0..9) map { |i| [i] }
+        s = Learn split(x, y, #{test: 0.5, seed: 4, stratify: true})
+        Test assertEqual(((s at(3)) filter { |v| v == 1 }) size, 2)
+        Test assertEqual(((s at(2)) filter { |v| v == 1 }) size, 2)
+    }
+    Test it("makes k folds that cover every row once") {
+        folds = Learn kFold(7, #{k: 3, seed: 1})
+        Test assertEqual(folds size, 3)
+        Test assertEqual(folds map { |f| (f at(1)) size }, [3, 2, 2])
+        seen = ((folds map { |f| f at(1) }) flatten) sort
+        Test assertEqual(seen, [0, 1, 2, 3, 4, 5, 6])
+        folds each { |f| Test assertEqual((f at(0)) size + (f at(1)) size, 7) }
+        Test assertEqual(Learn kFold(4, #{k: 2, shuffle: false}), [[[2, 3], [0, 1]], [[0, 1], [2, 3]]])
+        Test assertEqual((Learn kFold(xs, #{k: 7})) size, 7)
+    }
+    Test it("stratifies folds") {
+        y = [0, 0, 0, 0, 1, 1, 1, 1]
+        (Learn stratifiedKFold(y, #{k: 4, seed: 2})) each { |f|
+            Test assertEqual(((f at(1)) map { |i| y at(i) }) sort, [0, 1])
+        }
+    }
+    Test it("explains bad options") {
+        Test assertRaises({ Learn split(xs, ys, #{test: 1.5}) })
+        Test assertRaises({ Learn split(xs, ys, #{test: 7}) })
+        Test assertRaises({ Learn split(xs, nil, #{stratify: true}) })
+        Test assertRaises({ Learn kFold(3, #{k: 4}) })
+        Test assertRaises({ Learn kFold(3, #{k: 1}) })
+        Test assertRaises({ Learn kFold(3, #{folds: 2}) })
+    }
+}
+
+Test describe("crossValidate") {
+    Test it("scores a new model on each fold") {
+        cv = Learn crossValidate({ Learn knnClassifier(#{k: 1}) }, xs, ys, #{k: 3, seed: 1})
+        Test assertEqual(cv get("metric"), "accuracy")
+        Test assertEqual((cv get("scores")) size, 3)
+        Test assertEqual(cv get("lowerIsBetter"), false)
+        Test assertTrue((cv get("mean") >= 0) && (cv get("mean") <= 1))
+        Test assertEqual(cv, Learn crossValidate({ Learn knnClassifier(#{k: 1}) }, xs, ys, #{k: 3, seed: 1}))
+    }
+    Test it("takes several metrics and a block") {
+        y = [0, 0, 0, 1, 1, 1, 0]
+        cv = Learn crossValidate({ Learn knnClassifier(#{k: 1}) }, xs, y,
+                                 #{k: 2, seed: 1, metric: ["accuracy", "f1", "rocAuc", { |m, x, t| x size }]})
+        Test assertEqual((cv keys) sort, ["accuracy", "custom", "f1", "rocAuc"])
+        Test assertEqual(((cv get("custom")) get("scores")) reduce(0) { |a, v| a + v }, 7)
+        Test assertEqual((cv get("rocAuc")) get("mean"), 1)
+    }
+    Test it("defaults to R² for regressors, without stratifying") {
+        x = (0..9) map { |i| [i] }
+        y = (0..9) map { |i| i * 2 }
+        cv = Learn crossValidate({ Learn knnRegressor(#{k: 1}) }, x, y, #{k: 5, seed: 1})
+        Test assertEqual(cv get("metric"), "r2")
+        mse = Learn crossValidate({ Learn knnRegressor(#{k: 1}) }, x, y, #{k: 5, seed: 1, metric: "mse"})
+        Test assertEqual(mse get("lowerIsBetter"), true)
+    }
+    Test it("runs pipelines, fitting the scaler inside each fold") {
+        cv = Learn crossValidate({ Learn pipeline([Learn standardScaler, Learn knnClassifier(#{k: 1})]) }, xs, ys, #{k: 3, seed: 1})
+        Test assertEqual((cv get("scores")) size, 3)
+    }
+    Test it("explains misuse") {
+        Test assertRaises({ Learn crossValidate(Learn knnClassifier, xs, ys) })
+        Test assertRaises({ Learn crossValidate({ 3 }, xs, ys) })
+        Test assertRaises({ Learn crossValidate({ Learn knnClassifier(#{k: 1}) }, xs, ys, #{metric: "mse"}) })
+        Test assertRaises({ Learn crossValidate({ Learn knnRegressor(#{k: 1}) }, xs, [1, 2, 3, 4, 5, 6, 7], #{metric: "f1"}) })
+        Test assertRaises({ Learn crossValidate({ Learn knnClassifier(#{k: 1}) }, xs, ys, #{metric: "top5"}) })
+    }
+}
+
+Test describe("gridSearch") {
+    Test it("tries every combination on the same folds and refits the best") {
+        gs = Learn gridSearch({ |p| Learn knnClassifier(p) }, #{k: [1, 3], weights: ["uniform", "distance"]}, xs, ys, #{k: 3, seed: 1})
+        results = gs get("results")
+        Test assertEqual(results size, 4)
+        Test assertEqual((results at(0)) get("params"), #{k: 1, weights: "uniform"})
+        Test assertEqual((results at(3)) get("params"), #{k: 3, weights: "distance"})
+        best = results reduce(results at(0)) { |b, r| (r get("mean") > b get("mean")) ifTrue { r } ifFalse { b } }
+        Test assertEqual(gs get("bestScore"), best get("mean"))
+        Test assertEqual(gs get("best"), best get("params"))
+        Test assertEqual((gs get("bestModel")) predict([[9, 9]]), ["b"])
+    }
+    Test it("prefers the smallest error for error metrics") {
+        x = (0..9) map { |i| [i] }
+        y = (0..9) map { |i| i * 2 }
+        gs = Learn gridSearch({ |p| Learn knnRegressor(p) }, #{k: [1, 8]}, x, y, #{k: 5, seed: 1, metric: "mae", refit: false})
+        Test assertEqual(gs get("best"), #{k: 1})
+        Test assertEqual(gs has("bestModel"), false)
+    }
+    Test it("explains misuse") {
+        Test assertRaises({ Learn gridSearch({ |p| Learn knnClassifier(p) }, Dict clone, xs, ys) })
+        Test assertRaises({ Learn gridSearch({ |p| Learn knnClassifier(p) }, #{k: 3}, xs, ys) })
+        Test assertRaises({ Learn gridSearch({ |p| Learn knnClassifier(p) }, #{k: [1]}, xs, ys, #{metric: ["accuracy", "f1"]}) })
+    }
+}
+
+Test describe("annClassifier") {
+    Test it("trains a one-output network on two classes of any labels") {
+        Ann seeds = []
+        net = Learn annClassifier({ StubNet new([2, 4, 1]) }, #{seed: 42}) fit(xs, ys)
+        Test assertEqual(Ann seeds, [42])
+        Test assertEqual(net network targets, [[0], [0], [0], [1], [1], [1], [0]])
+        Test assertEqual(net classes, ["a", "b"])
+        Test assertEqual(net isClassifier, true)
+        Test assertEqual(net predict([[1, 1], [9, 9]]), ["a", "b"])
+        Test assertEqual(net predictProba([[2, 0]]), [[0.8, 0.2]])
+        Test assertEqual(net score(xs, ys), 1)
+    }
+    Test it("trains on one-hot rows with an output per class") {
+        net = Learn annClassifier({ StubNet new([1, 3]) }) fit([[0], [1], [2]], ["x", "y", "z"])
+        Test assertEqual(net network targets, [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+        Test assertEqual(net predict([[1], [2], [3]]), ["y", "z", "x"])
+    }
+    Test it("works in pipelines, cross-validation and the metrics") {
+        build = { Learn pipeline([Learn minMaxScaler, Learn annClassifier({ StubNet new([2, 1]) })]) }
+        cv = Learn crossValidate(build, xs, ys, #{k: 2, seed: 1, metric: ["accuracy", "rocAuc"], positive: "b"})
+        Test assertEqual(((cv get("accuracy")) get("scores")) size, 2)
+    }
+    Test it("explains a network that doesn't fit the data") {
+        Test assertRaises({ Learn annClassifier(StubNet new([2, 1])) })
+        Test assertRaises({ Learn annClassifier({ 3 }) fit(xs, ys) })
+        Test assertRaises({ Learn annClassifier({ StubNet new([3, 1]) }) fit(xs, ys) })
+        Test assertRaises({ Learn annClassifier({ StubNet new([2, 1]) }) fit([[0], [1], [2]], ["x", "y", "z"]) })
+        Test assertRaises({ Learn annClassifier({ StubNet new([1, 2]) }) fit([[0], [1], [2]], ["x", "y", "z"]) })
+        Test assertRaises({ Learn annClassifier({ StubNet new([2, 1]) }) fit(xs, ["a", "a", "a", "a", "a", "a", "a"]) })
+    }
+}
+
+Test run

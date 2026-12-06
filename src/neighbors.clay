@@ -1,0 +1,385 @@
+// LearnKnn: the k-nearest-neighbour classifier and regressor that
+// Learn knnClassifier and Learn knnRegressor make.
+//
+//   knn = Learn knnClassifier(#{k: 5}) fit(xTrain, yTrain)
+//   knn predict(xTest)                  // the most common label of each row's 5 nearest
+//   knn predictProba(xTest)             // each class's share of them, in the order of knn classes
+//
+// fit keeps the training rows; predicting searches all of them (brute force),
+// so it suits tables of up to some thousands of rows.
+//
+// Options:
+//   k        neighbours to use (5)
+//   weights  "uniform" (each counts the same) or "distance" (each counts
+//            1 / its distance; training rows at distance 0, if any, decide alone)
+//   metric   "euclidean" (default) or "manhattan"
+// Scale the columns first (Learn standardScaler, in a pipeline): distances
+// add up every column, so one measured in thousands outweighs the rest.
+
+LearnKnn = Object clone {
+    _classify = true
+    _who = "LearnKnn"
+    _k = 5
+    _weights = "uniform"
+    _metric = "euclidean"
+    _x = nil          // the training rows
+    _y = nil          // their class indices (classifier) or targets (regressor)
+    _classes = nil
+
+    _make(classify, opts) {
+        who = classify ifTrue { "Learn knnClassifier" } ifFalse { "Learn knnRegressor" }
+        o = LearnData options(opts, ["k", "weights", "metric"], who)
+        k = o get("k") ?? 5
+        ((k type != "Number") || (k < 1) || (k != k toInt)) ifTrue {
+            raise(who + ": k must be a whole number of at least 1, not " + k toString)
+        }
+        w = o get("weights") ?? "uniform"
+        ((w != "uniform") && (w != "distance")) ifTrue {
+            raise(who + ": weights must be uniform or distance, not " + w toString)
+        }
+        mt = o get("metric") ?? "euclidean"
+        ((mt != "euclidean") && (mt != "manhattan")) ifTrue {
+            raise(who + ": metric must be euclidean or manhattan, not " + mt toString)
+        }
+        m = LearnKnn clone
+        m _classify = classify
+        m _who = who
+        m _k = k toInt
+        m _weights = w
+        m _metric = mt
+        m
+    }
+
+    isClassifier() { _classify }
+    k() { _k }
+
+    // the labels seen in fit, sorted: the order of predictProba's columns
+    classes() {
+        _classify ifFalse { raise(_who + ": a regressor has no classes") }
+        self _checkFitted("classes")
+        [] + _classes
+    }
+
+    fit(x, y) {
+        xs = LearnData rows(x, _who + " fit")
+        (xs size < _k) ifTrue { raise(_who + " fit: k is ${_k}, but there are only ${xs size} rows") }
+        _classify ifTrue {
+            ys = LearnData labels(y, xs size, _who + " fit")
+            _classes = LearnData classes(ys)
+            index = LearnData classIndex(_classes)
+            _y = ys map { |v| index get(LearnData key(v)) }
+        } ifFalse {
+            _y = LearnData numbers(y, xs size, _who + " fit")
+        }
+        _x = xs
+        self
+    }
+
+    predict(x) {
+        self _checkFitted("predict")
+        xs = self _rowsFor(x, "predict")
+        _classify ifTrue {
+            return xs map { |row| _classes at(LearnData argmax(self _proba(row))) }
+        }
+        xs map { |row|
+            nb = self _nearest(row, _k)
+            w = self _weightsOf(nb at(1))
+            total = 0.0
+            sum = 0.0
+            (nb at(0)) size times { |j|
+                sum = sum + (w at(j)) * (_y at((nb at(0)) at(j)))
+                total = total + w at(j)
+            }
+            sum / total
+        }
+    }
+
+    // Each row's class probabilities: the (weighted) share of its neighbours
+    // in each class, in the order of classes
+    predictProba(x) {
+        _classify ifFalse { raise(_who + ": predictProba is for classifiers") }
+        self _checkFitted("predictProba")
+        (self _rowsFor(x, "predictProba")) map { |row| self _proba(row) }
+    }
+
+    // Accuracy for a classifier, R² for a regressor
+    score(x, y) {
+        p = self predict(x)
+        _classify ifTrue { LearnMetrics accuracy(y, p) } ifFalse { LearnMetrics r2(y, p) }
+    }
+
+    // [indices, distances] of the k (default: the model's k) training rows
+    // nearest to row, nearest first
+    neighbors(row, k = nil) {
+        self _checkFitted("neighbors")
+        r = (self _rowsFor([row], "neighbors")) at(0)
+        n = k ?? _k
+        ((n < 1) || (n > _x size)) ifTrue { raise(_who + " neighbors: k must be 1 to ${_x size}, not ${n}") }
+        self _nearest(r, n)
+    }
+
+    _checkFitted(what) {
+        (_x == nil) ifTrue { raise(_who + " " + what + ": fit the model first") }
+    }
+
+    _rowsFor(x, what) {
+        xs = LearnData rows(x, _who + " " + what)
+        want = (_x at(0)) size
+        ((xs at(0)) size != want) ifTrue {
+            raise(_who + " " + what + ": rows have ${(xs at(0)) size} values, the training rows had ${want}")
+        }
+        xs
+    }
+
+    _proba(row) {
+        nb = self _nearest(row, _k)
+        w = self _weightsOf(nb at(1))
+        p = _classes map { |c| 0.0 }
+        total = 0.0
+        (nb at(0)) size times { |j|
+            c = _y at((nb at(0)) at(j))
+            p setAt(c, p at(c) + w at(j))
+            total = total + w at(j)
+        }
+        p map { |v| v / total }
+    }
+
+    _weightsOf(dists) {
+        (_weights == "uniform") ifTrue { return dists map { |d| 1.0 } }
+        exact = (dists filter { |d| d == 0 }) size > 0
+        exact ifTrue { return dists map { |d| (d == 0) ifTrue { 1.0 } ifFalse { 0.0 } } }
+        dists map { |d| 1.0 / d }
+    }
+
+    // The k nearest training rows: [indices, distances], nearest first (on
+    // equal distances, the earlier row first)
+    _nearest(row, k) {
+        bestD = []
+        bestI = []
+        n = _x size
+        d = row size
+        euclid = _metric == "euclidean"
+        i = 0
+        { i < n } whileTrue {
+            r = _x at(i)
+            s = 0.0
+            j = 0
+            euclid ifTrue {
+                { j < d } whileTrue {
+                    t = (r at(j)) - (row at(j))
+                    s = s + t * t
+                    j = j + 1
+                }
+            } ifFalse {
+                { j < d } whileTrue {
+                    s = s + ((r at(j)) - (row at(j))) abs
+                    j = j + 1
+                }
+            }
+            ((bestD size < k) || (s < bestD last)) ifTrue {
+                (bestD size == k) ifTrue {
+                    bestD pop
+                    bestI pop
+                }
+                p = bestD size
+                bestD append(s)
+                bestI append(i)
+                { (p > 0) && (bestD at(p - 1) > s) } whileTrue {
+                    bestD setAt(p, bestD at(p - 1))
+                    bestI setAt(p, bestI at(p - 1))
+                    p = p - 1
+                }
+                bestD setAt(p, s)
+                bestI setAt(p, i)
+            }
+            i = i + 1
+        }
+        euclid ifTrue { bestD = bestD map { |v| Math sqrt(v) } }
+        [bestI, bestD]
+    }
+}
+
+// LearnKnnImputer: fills missing values from the nearest rows that have
+// them (Learn knnImputer).
+//
+//   imp = Learn knnImputer(#{k: 5}) fit(xTrain)
+//   imp transform(xTest)          // the rows with each nil filled
+//
+// fit keeps the training rows and each column's mean and standard
+// deviation. transform measures the distance from a row to each training
+// row over the columns both have, scaled to mean 0 and std 1 so no column
+// outweighs the rest by its units, and scaled up for the columns it had to
+// leave out (as scikit-learn's nan_euclidean does). Each nil is then the
+// mean, or with weights: "distance" the distance-weighted mean, of that
+// column over the k nearest training rows that have it; the training mean
+// when none do.
+//
+// Rows are Arrays with nils in them, or a DataFrame: then the columns in
+// cols (default: the numeric ones) are used and filled, and transform gives
+// back a DataFrame.
+
+LearnKnnImputer = Object clone {
+    _k = 5
+    _weights = "uniform"
+    _cols = nil       // DataFrame columns, from opts or fit
+    _frameCols = nil  // the columns fit used, when it was given a DataFrame
+    _raw = nil        // the training rows
+    _z = nil          // the same, scaled
+    _means = nil
+    _stds = nil
+
+    _make(opts) {
+        who = "Learn knnImputer"
+        o = LearnData options(opts, ["k", "weights", "cols"], who)
+        k = o get("k") ?? 5
+        ((k type != "Number") || (k < 1) || (k != k toInt)) ifTrue {
+            raise(who + ": k must be a whole number of at least 1, not " + k toString)
+        }
+        w = o get("weights") ?? "uniform"
+        ((w != "uniform") && (w != "distance")) ifTrue {
+            raise(who + ": weights must be uniform or distance, not " + w toString)
+        }
+        m = LearnKnnImputer clone
+        m _k = k toInt
+        m _weights = w
+        m _cols = o get("cols")
+        m
+    }
+
+    fit(x) {
+        rs = nil
+        (self _isFrame(x)) ifTrue {
+            _frameCols = self _frameColsOf(x)
+            rs = self _frameRows(x, _frameCols)
+        } ifFalse {
+            rs = LearnData rows(x, "LearnKnnImputer fit", true)
+        }
+        d = (rs at(0)) size
+        _means = []
+        _stds = []
+        d times { |j|
+            vals = (rs map { |r| r at(j) }) filter { |v| v != nil }
+            (vals size == 0) ifTrue { raise("LearnKnnImputer fit: column ${j} has no values to learn from") }
+            _means append(LearnData mean(vals))
+            sd = LearnData std(vals)
+            _stds append((sd == 0) ifTrue { 1.0 } ifFalse { sd })
+        }
+        _raw = rs
+        _z = rs map { |r| self _scaled(r) }
+        self
+    }
+
+    transform(x) {
+        (_raw == nil) ifTrue { raise("LearnKnnImputer transform: fit it first") }
+        (self _isFrame(x)) ifTrue {
+            cols = _frameCols ?? (self _frameColsOf(x))
+            filled = self _fillRows(self _frameRows(x, cols))
+            out = x
+            cols size times { |j| out = out withColumn(cols at(j), filled map { |r| r at(j) }) }
+            return out
+        }
+        self _fillRows(LearnData rows(x, "LearnKnnImputer transform", true))
+    }
+
+    fitTransform(x) { (self fit(x)) transform(x) }
+
+    _isFrame(x) { (x != nil) && (x type != "Array") && (x hasMethod("withColumn")) && (x hasMethod("types")) }
+
+    _frameColsOf(df) {
+        (_cols != nil) ifTrue { return (_cols type == "Array") ifTrue { _cols } ifFalse { [_cols] } }
+        types = df types
+        (df names) filter { |n| ((types get(n)) == "int") || ((types get(n)) == "float") }
+    }
+
+    _frameRows(df, cols) {
+        columns = cols map { |c| (df col(c)) toArray }
+        out = []
+        df rows times { |i| out append(columns map { |c| c at(i) }) }
+        LearnData rows(out, "LearnKnnImputer", true)
+    }
+
+    _scaled(r) {
+        out = []
+        r size times { |j|
+            v = r at(j)
+            out append((v == nil) ifTrue { nil } ifFalse { (v - _means at(j)) / _stds at(j) })
+        }
+        out
+    }
+
+    _fillRows(rs) {
+        d = _means size
+        ((rs at(0)) size != d) ifTrue {
+            raise("LearnKnnImputer transform: rows have ${(rs at(0)) size} values, the training rows had ${d}")
+        }
+        rs map { |r|
+            missing = []
+            d times { |j| (r at(j) == nil) ifTrue { missing append(j) } }
+            (missing size == 0) ifTrue { r } ifFalse { self _fillRow(r, missing) }
+        }
+    }
+
+    // r with each column in missing filled
+    _fillRow(r, missing) {
+        z = self _scaled(r)
+        d = z size
+        // the distance to each training row, nil when they share no column
+        dist = _z map { |t|
+            s = 0.0
+            shared = 0
+            j = 0
+            { j < d } whileTrue {
+                a = z at(j)
+                b = t at(j)
+                ((a != nil) && (b != nil)) ifTrue {
+                    s = s + (a - b) * (a - b)
+                    shared = shared + 1
+                }
+                j = j + 1
+            }
+            (shared == 0) ifTrue { nil } ifFalse { Math sqrt(s * d / shared) }
+        }
+        out = [] + r
+        missing each { |c|
+            // the k nearest training rows with a value in column c
+            bestD = []
+            bestI = []
+            _raw size times { |i|
+                di = dist at(i)
+                ((di != nil) && ((_raw at(i)) at(c) != nil)) ifTrue {
+                    ((bestD size < _k) || (di < bestD last)) ifTrue {
+                        (bestD size == _k) ifTrue {
+                            bestD pop
+                            bestI pop
+                        }
+                        p = bestD size
+                        bestD append(di)
+                        bestI append(i)
+                        { (p > 0) && (bestD at(p - 1) > di) } whileTrue {
+                            bestD setAt(p, bestD at(p - 1))
+                            bestI setAt(p, bestI at(p - 1))
+                            p = p - 1
+                        }
+                        bestD setAt(p, di)
+                        bestI setAt(p, i)
+                    }
+                }
+            }
+            (bestD size == 0) ifTrue { out setAt(c, _means at(c)) } ifFalse {
+                w = bestD map { |v| 1.0 }
+                (_weights == "distance") ifTrue {
+                    exact = (bestD filter { |v| v == 0 }) size > 0
+                    w = bestD map { |v| exact ifTrue { (v == 0) ifTrue { 1.0 } ifFalse { 0.0 } } ifFalse { 1.0 / v } }
+                }
+                sum = 0.0
+                total = 0.0
+                bestI size times { |q|
+                    sum = sum + (w at(q)) * ((_raw at(bestI at(q))) at(c))
+                    total = total + w at(q)
+                }
+                out setAt(c, sum / total)
+            }
+        }
+        out
+    }
+}
