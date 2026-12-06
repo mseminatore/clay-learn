@@ -199,7 +199,7 @@ probability. `seed` is passed to `Ann seed` before each network is built, so tra
 ## Install
 
 ```sh
-clay bricks add github.com/mseminatore/clay-learn
+clay bricks add github.com/mseminatore/clay-learn learn
 ```
 
 then `import("learn")`.
