@@ -23,6 +23,7 @@ LearnKnn = Object clone {
     _weights = "uniform"
     _metric = "euclidean"
     _x = nil          // the training rows
+    _xm = nil         // the same in C (learn-native), when it is there
     _y = nil          // their class indices (classifier) or targets (regressor)
     _classes = nil
 
@@ -72,6 +73,7 @@ LearnKnn = Object clone {
             _y = LearnData numbers(y, xs size, _who + " fit")
         }
         _x = xs
+        _xm = (LearnData native) ifTrue { LearnNative matrix(xs) } ifFalse { nil }
         self
     }
 
@@ -156,6 +158,9 @@ LearnKnn = Object clone {
     // row's sum stops as soon as it reaches the k-th nearest distance: the
     // sum only grows, so that row can't be nearer.
     _nearest(row, k) {
+        (_xm != nil) ifTrue {
+            return _xm nearest(row, k, (_metric == "manhattan") ifTrue { 1 } ifFalse { 0 })
+        }
         bestD = []
         bestI = []
         n = _x size
@@ -244,6 +249,7 @@ LearnKnnImputer = Object clone {
     _frameCols = nil  // the columns fit used, when it was given a DataFrame
     _raw = nil        // the training rows
     _z = nil          // the same, scaled
+    _zm = nil         // the scaled rows in C (learn-native), when it is there
     _means = nil
     _stds = nil
     _withCol = nil    // for each column, the training rows that have a value there
@@ -286,6 +292,7 @@ LearnKnnImputer = Object clone {
         }
         _raw = rs
         _z = rs map { |r| self _scaled(r) }
+        _zm = (LearnData native) ifTrue { LearnNative matrix(_z) } ifFalse { nil }
         _withCol = (0..(d - 1)) map { |j|
             rows = []
             rs size times { |i| ((rs at(i)) at(j) != nil) ifTrue { rows append(i) } }
@@ -359,7 +366,7 @@ LearnKnnImputer = Object clone {
         }
         nc = cols size
         // the distance to each training row, nil when they share no column
-        dist = _z map { |t|
+        dist = (_zm != nil) ifTrue { _zm distancesTo(z) } ifFalse { _z map { |t|
             s = 0.0
             shared = 0
             q = 0
@@ -372,7 +379,7 @@ LearnKnnImputer = Object clone {
                 q = q + 1
             }
             (shared == 0) ifTrue { nil } ifFalse { Math sqrt(s * d / shared) }
-        }
+        } }
         out = [] + r
         missing each { |c|
             // the k nearest training rows with a value in column c

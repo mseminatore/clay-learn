@@ -406,6 +406,16 @@ Test describe("gridSearch") {
     }
 }
 
+Test describe("the C kernel") {
+    Test it("is off without the learn-native brick, and can be turned off") {
+        // learn-native isn't imported here: everything runs in Clay
+        Test assertEqual(Learn native, false)
+        Test assertEqual(Learn useNative(false), false)
+        Test assertEqual(Learn useNative(true), false)
+        Test assertEqual((Learn knnClassifier(#{k: 1}) fit(xs, ys)) predict([[9, 9]]), ["b"])
+    }
+}
+
 Test describe("annClassifier") {
     Test it("trains a one-output network on two classes of any labels") {
         Ann seeds = []

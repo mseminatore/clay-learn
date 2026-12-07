@@ -28,6 +28,7 @@ strings or booleans. Anything random takes a `seed`, so results repeat.
 - [Metrics](#metrics)
 - [Choosing a model](#choosing-a-model)
 - [ann networks](#ann-networks)
+- [Faster with learn-native](#faster-with-learn-native)
 - [Install](#install)
 
 ## Models
@@ -46,7 +47,8 @@ Every model has `fit(x, y)`, which returns the model; `predict(x)`, an Array of 
 k-nearest neighbours options: `k` (5); `weights`, `"uniform"` or `"distance"` (each neighbour counts
 1 / its distance, and training rows at distance 0 decide alone); `metric`, `"euclidean"` or
 `"manhattan"`. `neighbors(row, k)` gives the nearest training rows' `[indices, distances]`. The
-search compares every training row, so it suits up to some thousands of rows. Distances add up every
+search compares every training row, so in Clay it suits up to some thousands of rows; with
+[learn-native](#faster-with-learn-native) it is 20 times faster. Distances add up every
 column, so scale the columns first: put a `standardScaler` before it in a [pipeline](#preparing-rows).
 
 ```clay continue
@@ -195,6 +197,23 @@ a network with one output learns two classes (the second, in sorted order, as 1)
 output per class learns one-hot rows. `predictProba` turns the outputs into each class's
 probability. `seed` is passed to `Ann seed` before each network is built, so training repeats.
 `network` gives the trained network, for ann's own methods (`save`, `exportC`, ...).
+
+## Faster with learn-native
+
+The [learn-native](https://github.com/mseminatore/clay-learn-native) brick is a C kernel for the
+distance work of k-nearest neighbours and the k-NN imputer. Import it next to learn and both use
+it by themselves: the same results, to the last bit, about 20 times faster for k-NN and 5 times for
+the imputer. It is a native brick, compiled with your C compiler the first time it is imported,
+which is why it is separate: learn itself needs no compiler.
+
+```clay norun
+import("learn")
+import("learn-native")
+Learn native                 // true: k-NN and the imputer search in C
+```
+
+`Learn native` says whether the kernel is in use; `Learn useNative(false)` goes back to the Clay
+code (to compare, or to time the two) and `Learn useNative(true)` to the kernel, if it is there.
 
 ## Install
 

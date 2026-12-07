@@ -50,6 +50,16 @@ Learn = Object clone {
     mae(y, p) { LearnMetrics mae(y, p) }
     r2(y, p) { LearnMetrics r2(y, p) }
 
+    // ---- the C kernel ----
+    // whether k-NN and the imputer run their searches in C (import the
+    // learn-native brick next to learn: same results, faster)
+    native() { LearnData native }
+    // useNative(false) runs them in Clay even with learn-native imported
+    useNative(on) {
+        LearnData _nativeOff = on not
+        LearnData native
+    }
+
     // ---- choosing models ----
     split(x, y = nil, opts = nil) { LearnSelect split(x, y, opts) }
     kFold(n, opts = nil) { LearnSelect kFold(n, opts) }
