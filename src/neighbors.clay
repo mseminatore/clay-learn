@@ -152,28 +152,46 @@ LearnKnn = Object clone {
     }
 
     // The k nearest training rows: [indices, distances], nearest first (on
-    // equal distances, the earlier row first)
+    // equal distances, the earlier row first). Once k rows are found, a
+    // row's sum stops as soon as it reaches the k-th nearest distance: the
+    // sum only grows, so that row can't be nearer.
     _nearest(row, k) {
         bestD = []
         bestI = []
         n = _x size
         d = row size
         euclid = _metric == "euclidean"
+        limit = nil         // the k-th nearest distance so far, once there are k
         i = 0
         { i < n } whileTrue {
             r = _x at(i)
             s = 0.0
             j = 0
-            euclid ifTrue {
-                { j < d } whileTrue {
-                    t = (r at(j)) - (row at(j))
-                    s = s + t * t
-                    j = j + 1
+            (limit == nil) ifTrue {
+                euclid ifTrue {
+                    { j < d } whileTrue {
+                        t = (r at(j)) - (row at(j))
+                        s = s + t * t
+                        j = j + 1
+                    }
+                } ifFalse {
+                    { j < d } whileTrue {
+                        s = s + ((r at(j)) - (row at(j))) abs
+                        j = j + 1
+                    }
                 }
             } ifFalse {
-                { j < d } whileTrue {
-                    s = s + ((r at(j)) - (row at(j))) abs
-                    j = j + 1
+                euclid ifTrue {
+                    { (j < d) && (s < limit) } whileTrue {
+                        t = (r at(j)) - (row at(j))
+                        s = s + t * t
+                        j = j + 1
+                    }
+                } ifFalse {
+                    { (j < d) && (s < limit) } whileTrue {
+                        s = s + ((r at(j)) - (row at(j))) abs
+                        j = j + 1
+                    }
                 }
             }
             ((bestD size < k) || (s < bestD last)) ifTrue {
@@ -191,6 +209,7 @@ LearnKnn = Object clone {
                 }
                 bestD setAt(p, s)
                 bestI setAt(p, i)
+                (bestD size == k) ifTrue { limit = bestD last }
             }
             i = i + 1
         }
@@ -227,6 +246,7 @@ LearnKnnImputer = Object clone {
     _z = nil          // the same, scaled
     _means = nil
     _stds = nil
+    _withCol = nil    // for each column, the training rows that have a value there
 
     _make(opts) {
         who = "Learn knnImputer"
@@ -266,6 +286,11 @@ LearnKnnImputer = Object clone {
         }
         _raw = rs
         _z = rs map { |r| self _scaled(r) }
+        _withCol = (0..(d - 1)) map { |j|
+            rows = []
+            rs size times { |i| ((rs at(i)) at(j) != nil) ifTrue { rows append(i) } }
+            rows
+        }
         self
     }
 
@@ -323,19 +348,28 @@ LearnKnnImputer = Object clone {
     _fillRow(r, missing) {
         z = self _scaled(r)
         d = z size
+        // the columns r has, and its scaled values there
+        cols = []
+        vals = []
+        d times { |j|
+            (z at(j) != nil) ifTrue {
+                cols append(j)
+                vals append(z at(j))
+            }
+        }
+        nc = cols size
         // the distance to each training row, nil when they share no column
         dist = _z map { |t|
             s = 0.0
             shared = 0
-            j = 0
-            { j < d } whileTrue {
-                a = z at(j)
-                b = t at(j)
-                ((a != nil) && (b != nil)) ifTrue {
-                    s = s + (a - b) * (a - b)
+            q = 0
+            { q < nc } whileTrue {
+                b = t at(cols at(q))
+                (b != nil) ifTrue {
+                    s = s + (vals at(q) - b) * (vals at(q) - b)
                     shared = shared + 1
                 }
-                j = j + 1
+                q = q + 1
             }
             (shared == 0) ifTrue { nil } ifFalse { Math sqrt(s * d / shared) }
         }
@@ -344,9 +378,9 @@ LearnKnnImputer = Object clone {
             // the k nearest training rows with a value in column c
             bestD = []
             bestI = []
-            _raw size times { |i|
+            (_withCol at(c)) each { |i|
                 di = dist at(i)
-                ((di != nil) && ((_raw at(i)) at(c) != nil)) ifTrue {
+                (di != nil) ifTrue {
                     ((bestD size < _k) || (di < bestD last)) ifTrue {
                         (bestD size == _k) ifTrue {
                             bestD pop
