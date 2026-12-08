@@ -18,13 +18,16 @@
 //                counts n / (classes * its class's count), so a rare class
 //                counts as much as a common one)
 //   maxIter      the most Newton steps to take (100)
-//   tol          stop when no gradient component is larger than this (0.000001),
-//                or sooner if no step lowers the loss in 32-bit floats
+//   tol          stop when no gradient component is larger than this and the
+//                next Newton step would change no weight by more than this
+//                (relative) (0.000001), or sooner if no step can lower the
+//                loss in 32-bit floats
 //
-// Fitting is Newton's method with a backtracking line search: a few steps
-// for most data. Scale the columns first (Learn standardScaler, in a
-// pipeline): the penalty treats every weight the same, and the steps are
-// better conditioned.
+// Fitting is Newton's method with a backtracking line search, on the columns
+// standardized inside fit (the weights are given back in the columns' own
+// units): a few steps for most data. Scaling the columns yourself first
+// (Learn standardScaler, in a pipeline) is still worth it: the penalty
+// treats every weight the same, which is only fair on the same scale.
 
 LearnLogistic = Object clone {
     _C = 1.0
@@ -88,8 +91,8 @@ LearnLogistic = Object clone {
     }
 
     // the Newton steps fit took, and whether it stopped at the minimum: the
-    // gradient below tol, or no step lowering the loss in 32-bit floats
-    // (false: it stopped at maxIter)
+    // gradient and the next step below tol, or no step able to lower the
+    // loss in 32-bit floats (false: it stopped at maxIter)
     nIter() { _nIter }
     converged() { _converged }
 
@@ -111,26 +114,43 @@ LearnLogistic = Object clone {
         } ifFalse {
             s = yi map { |c| 1.0 }
         }
-        // each row with a 1 on the end, for the intercept
-        xa = xs map { |r| r + [1] }
+        // Newton's method works on the columns standardized (mean 0, std 1),
+        // whatever their units: with a column in the thousands the Hessian
+        // would span more digits than 32-bit floats have. The weights are
+        // turned back at the end, and the penalty on each scaled weight is
+        // divided by its column's variance, so it is the same problem.
         d = (xs at(0)) size
+        mu = (0..(d - 1)) map { |j| LearnData mean(xs map { |r| r at(j) }) }
+        sd = (0..(d - 1)) map { |j|
+            v = LearnData std(xs map { |r| r at(j) })
+            (v == 0) ifTrue { 1.0 } ifFalse { v }
+        }
+        // each scaled row, with a 1 on the end for the intercept
+        xa = xs map { |r| ((0..(d - 1)) map { |j| ((r at(j)) - mu at(j)) / sd at(j) }) + [1] }
         outs = (k == 2) ifTrue { 1 } ifFalse { k }
-        prob = #{xa: xa, y: yi, s: s, n: n, d: d, outs: outs, pen: 1.0 / (_C * n)}
+        prob = #{xa: xa, y: yi, s: s, n: n, d: d, outs: outs, pen: 1.0 / (_C * n),
+                 inv: sd map { |v| 1.0 / (v * v) }}
 
         theta = (0..(outs * (d + 1) - 1)) map { |j| 0.0 }
         f = self _objective(theta, prob)
         iter = 0
         done = false
         conv = false
+        next = nil       // the gradient and Hessian at theta, when already worked out
         { (done not) && (iter < _maxIter) } whileTrue {
-            gh = self _gradHess(theta, prob)
+            gh = next ?? (self _gradHess(theta, prob))
+            next = nil
             g = gh at(0)
-            gmax = (g map { |v| v abs }) reduce(0.0) { |a, v| (v > a) ifTrue { v } ifFalse { a } }
-            (gmax < _tol) ifTrue {
+            gmax = self _maxAbs(g)
+            newton = self _solve(gh at(1), g map { |v| -v })
+            // done when the gradient is below tol and the Newton step would
+            // hardly move the weights: where the loss curves very little a
+            // small gradient can still be far from the minimum
+            ((gmax < _tol) && (newton != nil) && (self _stepSize(newton, theta) < _tol)) ifTrue {
                 conv = true
                 done = true
             } ifFalse {
-                step = self _solve(gh at(1), g map { |v| -v })
+                step = newton
                 slope = self _dot(g, step)
                 ((step == nil) || (slope >= 0)) ifTrue {
                     // not a descent direction: go down the gradient instead
@@ -150,9 +170,24 @@ LearnLogistic = Object clone {
                         t = t / 2
                     }
                 }
-                // no step lowers the loss any more: 32-bit floats ran out of
-                // digits before the gradient reached tol (as with unscaled
-                // columns in the hundreds), so this is the minimum they can give
+                // No step lowers the loss: near the minimum, where it is very
+                // flat (a column with little penalty on its weight), it changes
+                // by less than 32-bit floats can show. The gradient still can:
+                // take the whole step if the gradient shrinks and the loss
+                // rises by no more than rounding (a millionth of it).
+                accepted ifFalse {
+                    trial = self _axpy(theta, 1.0, step)
+                    ft = self _objective(trial, prob)
+                    ghT = self _gradHess(trial, prob)
+                    ((ft <= f + 0.000001 * f) && (self _maxAbs(ghT at(0)) < gmax)) ifTrue {
+                        theta = trial
+                        f = ft
+                        next = ghT
+                        accepted = true
+                    }
+                }
+                // otherwise 32-bit floats ran out of digits before the gradient
+                // reached tol, and this is the minimum they can give
                 accepted ifTrue { iter = iter + 1 } ifFalse {
                     conv = true
                     done = true
@@ -161,7 +196,17 @@ LearnLogistic = Object clone {
         }
         _classes = cls
         _d = d
-        _theta = (0..(outs - 1)) map { |o| theta slice(o * (d + 1), (o + 1) * (d + 1)) }
+        // back to the columns' own units: w = w' / sd, b = b' - sum(w' mu / sd)
+        _theta = (0..(outs - 1)) map { |o|
+            t = theta slice(o * (d + 1), (o + 1) * (d + 1))
+            b = t at(d)
+            ws = (0..(d - 1)) map { |j|
+                wj = (t at(j)) / sd at(j)
+                b = b - wj * (mu at(j))
+                wj
+            }
+            ws + [b]
+        }
         _nIter = iter
         _converged = conv
         self
@@ -246,45 +291,71 @@ LearnLogistic = Object clone {
         }
     }
 
+    // The loss and its gradient and Hessian, below, go through the rows in
+    // order, each sum from 0.0, as the learn-native kernel does too (it
+    // must give the same bits): a row's score is
+    //   z = 0.0, then z = z + theta at(j) * row at(j) for j in 0..d
+    // (the row ends in 1, so the intercept comes last).
+
     // the mean weighted log loss plus the penalty, both divided by C * n
     _objective(theta, prob) {
         xa = prob get("xa")
         y = prob get("y")
         s = prob get("s")
         n = prob get("n")
-        d = prob get("d")
         outs = prob get("outs")
-        w = d + 1
+        w = prob get("d") + 1
         loss = 0.0
         i = 0
-        { i < n } whileTrue {
-            z = self _scores(theta, xa at(i), outs, w)
-            l = 0.0
-            (outs == 1) ifTrue {
-                zz = z at(0)
+        (outs == 1) ifTrue {
+            { i < n } whileTrue {
+                r = xa at(i)
+                z = 0.0
+                j = 0
+                { j < w } whileTrue {
+                    z = z + (theta at(j)) * (r at(j))
+                    j = j + 1
+                }
                 // log(1 + exp(-|z|)) + max(z, 0) - y z: no overflow either way
-                l = Math log(1.0 + Math exp(-(zz abs))) + ((zz > 0) ifTrue { zz } ifFalse { 0.0 })
-                (y at(i) == 1) ifTrue { l = l - zz }
-            } ifFalse {
-                m = z reduce(z at(0)) { |a, v| (v > a) ifTrue { v } ifFalse { a } }
-                se = z reduce(0.0) { |a, v| a + Math exp(v - m) }
-                l = m + Math log(se) - z at(y at(i))
+                l = self _log1p(Math exp(-(z abs))) + ((z > 0) ifTrue { z } ifFalse { 0.0 })
+                (y at(i) == 1) ifTrue { l = l - z }
+                loss = loss + (s at(i)) * l
+                i = i + 1
             }
-            loss = loss + (s at(i)) * l
-            i = i + 1
+        } ifFalse {
+            { i < n } whileTrue {
+                z = self _scores(theta, xa at(i), outs, w)
+                // log(sum exp z) = m + log(1 + the other terms), m the largest
+                top = 0
+                q = 1
+                { q < outs } whileTrue {
+                    (z at(q) > z at(top)) ifTrue { top = q }
+                    q = q + 1
+                }
+                m = z at(top)
+                rest = 0.0
+                q = 0
+                { q < outs } whileTrue {
+                    (q != top) ifTrue { rest = rest + Math exp(z at(q) - m) }
+                    q = q + 1
+                }
+                loss = loss + (s at(i)) * (m + self _log1p(rest) - z at(y at(i)))
+                i = i + 1
+            }
         }
-        (loss / n) + 0.5 * (prob get("pen")) * (self _penaltySum(theta, outs, w))
+        (loss / n) + 0.5 * (prob get("pen")) * (self _penaltySum(theta, outs, w, prob get("inv")))
     }
 
-    // the sum of the squared weights (not the intercepts)
-    _penaltySum(theta, outs, w) {
+    // the sum of the squared weights (not the intercepts), in the columns'
+    // own units: each scaled weight squared, over its column's variance
+    _penaltySum(theta, outs, w, inv) {
         sum = 0.0
         o = 0
         { o < outs } whileTrue {
             j = 0
             { j < w - 1 } whileTrue {
                 v = theta at(o * w + j)
-                sum = sum + v * v
+                sum = sum + v * v * (inv at(j))
                 j = j + 1
             }
             o = o + 1
@@ -294,58 +365,28 @@ LearnLogistic = Object clone {
 
     // [gradient, Hessian] of the objective at theta
     _gradHess(theta, prob) {
-        xa = prob get("xa")
-        y = prob get("y")
-        s = prob get("s")
+        outs = prob get("outs")
         n = prob get("n")
         d = prob get("d")
-        outs = prob get("outs")
         w = d + 1
         np = outs * w
         g = (0..(np - 1)) map { |j| 0.0 }
         h = (0..(np - 1)) map { |j| (0..(np - 1)) map { |q| 0.0 } }
-        i = 0
-        { i < n } whileTrue {
-            r = xa at(i)
-            si = s at(i)
-            p = self _probs(self _scores(theta, r, outs, w))
-            a = 0
-            { a < outs } whileTrue {
-                // residual: probability minus target, for output a
-                target = (outs == 1) ifTrue { y at(i) } ifFalse { (y at(i) == a) ifTrue { 1 } ifFalse { 0 } }
-                res = si * ((p at(a)) - target)
-                j = 0
-                { j < w } whileTrue {
-                    g setAt(a * w + j, g at(a * w + j) + res * (r at(j)))
-                    j = j + 1
-                }
-                // curvature between outputs a and b: s p_a (1 - p_a) for one
-                // output, s p_a (delta_ab - p_b) for the softmax
-                b = 0
-                { b < outs } whileTrue {
-                    c = (outs == 1) ifTrue { si * (p at(0)) * (1.0 - p at(0)) } ifFalse {
-                        si * (p at(a)) * (((a == b) ifTrue { 1.0 } ifFalse { 0.0 }) - p at(b))
-                    }
-                    (c != 0) ifTrue {
-                        j = 0
-                        { j < w } whileTrue {
-                            row = h at(a * w + j)
-                            cj = c * (r at(j))
-                            q = 0
-                            { q < w } whileTrue {
-                                row setAt(b * w + q, row at(b * w + q) + cj * (r at(q)))
-                                q = q + 1
-                            }
-                            j = j + 1
-                        }
-                    }
-                    b = b + 1
-                }
-                a = a + 1
+        // the sums over the rows, into g and h's upper triangle
+        (outs == 1) ifTrue { self _sumsBinary(theta, prob, g, h) } ifFalse { self _sumsSoftmax(theta, prob, g, h) }
+        // the Hessian is symmetric: copy the upper triangle down
+        a = 1
+        { a < np } whileTrue {
+            row = h at(a)
+            q = 0
+            { q < a } whileTrue {
+                row setAt(q, (h at(q)) at(a))
+                q = q + 1
             }
-            i = i + 1
+            a = a + 1
         }
         pen = prob get("pen")
+        inv = prob get("inv")
         g = g map { |v| v / n }
         h = h map { |row| row map { |v| v / n } }
         o = 0
@@ -353,8 +394,9 @@ LearnLogistic = Object clone {
             j = 0
             { j < d } whileTrue {
                 q = o * w + j
-                g setAt(q, g at(q) + pen * (theta at(q)))
-                (h at(q)) setAt(q, (h at(q)) at(q) + pen)
+                pj = pen * (inv at(j))
+                g setAt(q, g at(q) + pj * (theta at(q)))
+                (h at(q)) setAt(q, (h at(q)) at(q) + pj)
                 j = j + 1
             }
             // the softmax doesn't change when every intercept moves together,
@@ -367,6 +409,95 @@ LearnLogistic = Object clone {
             o = o + 1
         }
         [g, h]
+    }
+
+    // Two classes: for each row, with p its sigmoid, the gradient gains
+    // s (p - y) row and the Hessian s p (1 - p) row row^T (upper triangle:
+    // h at(j) at(q) for q >= j gains (c * row at(j)) * row at(q))
+    _sumsBinary(theta, prob, g, h) {
+        xa = prob get("xa")
+        y = prob get("y")
+        s = prob get("s")
+        n = prob get("n")
+        w = prob get("d") + 1
+        i = 0
+        { i < n } whileTrue {
+            r = xa at(i)
+            si = s at(i)
+            z = 0.0
+            j = 0
+            { j < w } whileTrue {
+                z = z + (theta at(j)) * (r at(j))
+                j = j + 1
+            }
+            p = self _sigmoid(z)
+            res = si * (p - y at(i))
+            c = si * p * (1.0 - p)
+            j = 0
+            { j < w } whileTrue {
+                rj = r at(j)
+                g setAt(j, g at(j) + res * rj)
+                row = h at(j)
+                cj = c * rj
+                q = j
+                { q < w } whileTrue {
+                    row setAt(q, row at(q) + cj * (r at(q)))
+                    q = q + 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+        }
+    }
+
+    // More classes: with p the softmax, output a's gradient gains
+    // s (p_a - [y == a]) row, and the Hessian's block (a, b) gains
+    // s p_a (delta_ab - p_b) row row^T (upper triangle only: blocks b >= a,
+    // and in the diagonal blocks columns q >= j)
+    _sumsSoftmax(theta, prob, g, h) {
+        xa = prob get("xa")
+        y = prob get("y")
+        s = prob get("s")
+        n = prob get("n")
+        outs = prob get("outs")
+        w = prob get("d") + 1
+        i = 0
+        { i < n } whileTrue {
+            r = xa at(i)
+            si = s at(i)
+            yi = y at(i)
+            p = self _probs(self _scores(theta, r, outs, w))
+            a = 0
+            { a < outs } whileTrue {
+                pa = p at(a)
+                res = si * (pa - ((yi == a) ifTrue { 1 } ifFalse { 0 }))
+                base = a * w
+                j = 0
+                { j < w } whileTrue {
+                    g setAt(base + j, g at(base + j) + res * (r at(j)))
+                    j = j + 1
+                }
+                b = a
+                { b < outs } whileTrue {
+                    c = si * pa * (((a == b) ifTrue { 1.0 } ifFalse { 0.0 }) - p at(b))
+                    bb = b * w
+                    j = 0
+                    { j < w } whileTrue {
+                        row = h at(base + j)
+                        cj = c * (r at(j))
+                        q = (a == b) ifTrue { j } ifFalse { 0 }
+                        { q < w } whileTrue {
+                            row setAt(bb + q, row at(bb + q) + cj * (r at(q)))
+                            q = q + 1
+                        }
+                        j = j + 1
+                    }
+                    b = b + 1
+                }
+                a = a + 1
+            }
+            i = i + 1
+        }
     }
 
     // x solving a x = b (Gaussian elimination with partial pivoting); nil
@@ -425,6 +556,25 @@ LearnLogistic = Object clone {
         }
         out
     }
+
+    // log(1 + x) for x >= 0, keeping the digits of a small x that 1 + x
+    // would round away: the loss of a row the model already gets right
+    _log1p(x) {
+        (x < 0.001) ifTrue { return x * (1.0 - x * (0.5 - x / 3.0)) }
+        Math log(1.0 + x)
+    }
+
+    // the largest change step makes, relative to the weight it changes
+    _stepSize(step, theta) {
+        big = 0.0
+        step size times { |j|
+            r = (step at(j)) abs / (1.0 + (theta at(j)) abs)
+            (r > big) ifTrue { big = r }
+        }
+        big
+    }
+
+    _maxAbs(v) { v reduce(0.0) { |a, e| (e abs > a) ifTrue { e abs } ifFalse { a } } }
 
     _dot(a, b) {
         (b == nil) ifTrue { return 0 }

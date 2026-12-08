@@ -126,7 +126,7 @@ log losses)`, with the intercept not penalized.
 | `C` | how loosely to fit (1.0). A smaller `C` holds the weights closer to 0: a simpler model, less swayed by a few rows; a larger one fits the training rows more closely |
 | `classWeight` | `nil` (every row counts the same) or `"balanced"`: each row counts n / (classes × its class's count), so a rare class counts as much in total as a common one. Use it when one class is much rarer and you care about finding it |
 | `maxIter` | the most steps the fit may take (100) |
-| `tol` | the fit stops when the slope of the loss is smaller than this in every direction (0.000001) |
+| `tol` | the fit stops when the slope of the loss is smaller than this in every direction and the next step would change no weight by more than this, relative to the weight (0.000001) |
 
 ```clay continue
 (Learn logisticRegression(#{C: 0.1}) fit(x, y) coef) map { |w| round2(w) }   // => [0.46, 0.12]
@@ -140,9 +140,11 @@ log losses)`, with the intercept not penalized.
 | `nIter`, `converged` | how many steps the fit took, and whether it reached the minimum (false only if it stopped at `maxIter`) |
 
 Fitting is Newton's method: a handful of steps, well under a second for a few thousand rows.
-Scale the columns first, in a [pipeline](preparing-data.md#pipelines): the penalty treats every
-weight the same, which is only fair when the columns are on the same scale, and scaled weights
-can be compared with each other. With more than two classes:
+It works on the columns standardized, whatever their units, and gives the weights back in the
+columns' own units, so unscaled columns fit accurately too. Still, scale the columns first, in
+a [pipeline](preparing-data.md#pipelines): the penalty treats every weight the same, which is
+only fair when the columns are on the same scale, and scaled weights can be compared with each
+other. With more than two classes:
 
 ```clay
 import("learn")

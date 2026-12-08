@@ -63,7 +63,8 @@ regression fits the same weights as scikit-learn's, and the k-NN imputer fills t
   significant digits, not sixteen.
 - **The k-NN imputer standardizes the columns** before measuring distances (and fills in the
   original units), so no column outweighs the rest; `KNNImputer` uses the columns as given.
-- **Logistic regression** has only the L2 penalty, and is fitted with Newton's method; its
-  default `tol` is smaller than scikit-learn's, so it stops closer to the minimum.
+- **Logistic regression** has only the L2 penalty, and is fitted with Newton's method; it
+  stops on the size of the next step as well as the slope, with a smaller default `tol` than
+  scikit-learn's, so it stops closer to the minimum.
 - **Neural networks** come from the [ann](https://github.com/mseminatore/clay-ann) brick, through
   `Learn annClassifier`; see [Models](models.md#ann-networks).

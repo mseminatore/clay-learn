@@ -1,6 +1,6 @@
 {
   "name": "learn",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "clay": ">=0.3.17",
   "description": "Machine learning beyond neural networks: k-nearest neighbours, logistic regression, baselines, scaling and k-NN imputing, pipelines, metrics, splits, cross-validation and grid search, with ann networks as models",
   "main": "src/main.clay",
