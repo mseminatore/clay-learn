@@ -1,0 +1,438 @@
+// LearnLogistic: logistic regression (Learn logisticRegression), a linear
+// classifier that gives calibrated probabilities and a weight per feature.
+//
+//   lr = Learn logisticRegression(#{C: 1.0}) fit(xTrain, yTrain)
+//   lr predict(xTest)            // the most probable class of each row
+//   lr predictProba(xTest)       // each class's probability, in the order of lr classes
+//   lr coef                      // the weight of each feature
+//
+// It minimizes the log loss plus an L2 penalty on the weights, as
+// scikit-learn's LogisticRegression does: 0.5 * |w|^2 + C * (the sum of
+// each row's log loss). Two classes use one sigmoid; more use a softmax
+// over a weight row per class (multinomial). The intercepts are not
+// penalized.
+//
+// Options:
+//   C            how loosely to fit (1.0): smaller C penalizes the weights more
+//   classWeight  nil (every row counts the same) or "balanced" (each row
+//                counts n / (classes * its class's count), so a rare class
+//                counts as much as a common one)
+//   maxIter      the most Newton steps to take (100)
+//   tol          stop when no gradient component is larger than this (0.000001),
+//                or sooner if no step lowers the loss in 32-bit floats
+//
+// Fitting is Newton's method with a backtracking line search: a few steps
+// for most data. Scale the columns first (Learn standardScaler, in a
+// pipeline): the penalty treats every weight the same, and the steps are
+// better conditioned.
+
+LearnLogistic = Object clone {
+    _C = 1.0
+    _balanced = false
+    _maxIter = 100
+    _tol = 0.000001
+    _classes = nil
+    _theta = nil      // for each output (one for two classes), d weights then the intercept
+    _d = 0
+    _nIter = 0
+    _converged = false
+
+    _make(opts) {
+        who = "Learn logisticRegression"
+        o = LearnData options(opts, ["C", "classWeight", "maxIter", "tol"], who)
+        c = o get("C") ?? 1.0
+        ((c type != "Number") || (c <= 0)) ifTrue {
+            raise(who + ": C must be a number above 0, not " + c toString)
+        }
+        cw = o get("classWeight")
+        ((cw != nil) && (cw != "balanced")) ifTrue {
+            raise(who + ": classWeight must be nil or balanced, not " + cw toString)
+        }
+        mi = o get("maxIter") ?? 100
+        ((mi type != "Number") || (mi < 1) || (mi != mi toInt)) ifTrue {
+            raise(who + ": maxIter must be a whole number of at least 1, not " + mi toString)
+        }
+        tol = o get("tol") ?? 0.000001
+        ((tol type != "Number") || (tol <= 0)) ifTrue {
+            raise(who + ": tol must be a number above 0, not " + tol toString)
+        }
+        m = LearnLogistic clone
+        m _C = c toFloat
+        m _balanced = cw == "balanced"
+        m _maxIter = mi toInt
+        m _tol = tol toFloat
+        m
+    }
+
+    isClassifier() { true }
+
+    // the labels seen in fit, sorted: the order of predictProba's columns
+    classes() {
+        self _checkFitted("classes")
+        [] + _classes
+    }
+
+    // the feature weights: an Array of one per feature for two classes (for
+    // the second class), or a row of them per class
+    coef() {
+        self _checkFitted("coef")
+        rows = _theta map { |t| t slice(0, _d) }
+        (rows size == 1) ifTrue { rows at(0) } ifFalse { rows }
+    }
+
+    // the intercept: a number for two classes, one per class for more
+    intercept() {
+        self _checkFitted("intercept")
+        b = _theta map { |t| t at(_d) }
+        (b size == 1) ifTrue { b at(0) } ifFalse { b }
+    }
+
+    // the Newton steps fit took, and whether it stopped at the minimum: the
+    // gradient below tol, or no step lowering the loss in 32-bit floats
+    // (false: it stopped at maxIter)
+    nIter() { _nIter }
+    converged() { _converged }
+
+    fit(x, y) {
+        who = "LearnLogistic fit"
+        xs = LearnData rows(x, who)
+        ys = LearnData labels(y, xs size, who)
+        cls = LearnData classes(ys)
+        (cls size < 2) ifTrue { raise(who + ": the labels have only one class, ${cls at(0)}") }
+        index = LearnData classIndex(cls)
+        yi = ys map { |v| index get(LearnData key(v)) }
+        n = xs size
+        k = cls size
+        s = nil
+        _balanced ifTrue {
+            counts = cls map { |c| 0 }
+            yi each { |c| counts setAt(c, counts at(c) + 1) }
+            s = yi map { |c| n toFloat / (k * counts at(c)) }
+        } ifFalse {
+            s = yi map { |c| 1.0 }
+        }
+        // each row with a 1 on the end, for the intercept
+        xa = xs map { |r| r + [1] }
+        d = (xs at(0)) size
+        outs = (k == 2) ifTrue { 1 } ifFalse { k }
+        prob = #{xa: xa, y: yi, s: s, n: n, d: d, outs: outs, pen: 1.0 / (_C * n)}
+
+        theta = (0..(outs * (d + 1) - 1)) map { |j| 0.0 }
+        f = self _objective(theta, prob)
+        iter = 0
+        done = false
+        conv = false
+        { (done not) && (iter < _maxIter) } whileTrue {
+            gh = self _gradHess(theta, prob)
+            g = gh at(0)
+            gmax = (g map { |v| v abs }) reduce(0.0) { |a, v| (v > a) ifTrue { v } ifFalse { a } }
+            (gmax < _tol) ifTrue {
+                conv = true
+                done = true
+            } ifFalse {
+                step = self _solve(gh at(1), g map { |v| -v })
+                slope = self _dot(g, step)
+                ((step == nil) || (slope >= 0)) ifTrue {
+                    // not a descent direction: go down the gradient instead
+                    step = g map { |v| -v }
+                    slope = self _dot(g, step)
+                }
+                t = 1.0
+                accepted = false
+                { (accepted not) && (t > 0.0000000001) } whileTrue {
+                    trial = self _axpy(theta, t, step)
+                    ft = self _objective(trial, prob)
+                    ((ft < f) && (ft <= f + 0.0001 * t * slope)) ifTrue {
+                        theta = trial
+                        f = ft
+                        accepted = true
+                    } ifFalse {
+                        t = t / 2
+                    }
+                }
+                // no step lowers the loss any more: 32-bit floats ran out of
+                // digits before the gradient reached tol (as with unscaled
+                // columns in the hundreds), so this is the minimum they can give
+                accepted ifTrue { iter = iter + 1 } ifFalse {
+                    conv = true
+                    done = true
+                }
+            }
+        }
+        _classes = cls
+        _d = d
+        _theta = (0..(outs - 1)) map { |o| theta slice(o * (d + 1), (o + 1) * (d + 1)) }
+        _nIter = iter
+        _converged = conv
+        self
+    }
+
+    // Each row's linear score: a number per row for two classes (above 0
+    // means the second class), a row of one per class for more
+    decisionFunction(x) {
+        self _checkFitted("decisionFunction")
+        xs = self _rowsFor(x, "decisionFunction")
+        xs map { |r|
+            z = _theta map { |t| self _score(t, r) }
+            (z size == 1) ifTrue { z at(0) } ifFalse { z }
+        }
+    }
+
+    // Each row's probability for each class, in the order of classes
+    predictProba(x) {
+        self _checkFitted("predictProba")
+        xs = self _rowsFor(x, "predictProba")
+        xs map { |r|
+            p = self _probs(_theta map { |t| self _score(t, r) })
+            (p size == 1) ifTrue { [1.0 - p at(0), p at(0)] } ifFalse { p }
+        }
+    }
+
+    predict(x) {
+        (self predictProba(x)) map { |p| _classes at(LearnData argmax(p)) }
+    }
+
+    score(x, y) { LearnMetrics accuracy(y, self predict(x)) }
+
+    _checkFitted(what) {
+        (_theta == nil) ifTrue { raise("LearnLogistic " + what + ": fit the model first") }
+    }
+
+    _rowsFor(x, what) {
+        xs = LearnData rows(x, "LearnLogistic " + what)
+        ((xs at(0)) size != _d) ifTrue {
+            raise("LearnLogistic " + what + ": rows have ${(xs at(0)) size} values, the training rows had ${_d}")
+        }
+        xs
+    }
+
+    // t's weights times row r, plus its intercept
+    _score(t, r) {
+        z = t at(_d)
+        j = 0
+        { j < _d } whileTrue {
+            z = z + (t at(j)) * (r at(j))
+            j = j + 1
+        }
+        z
+    }
+
+    // the probabilities from the scores: [the sigmoid] for one, the softmax for more
+    _probs(z) {
+        (z size == 1) ifTrue { return [self _sigmoid(z at(0))] }
+        m = z reduce(z at(0)) { |a, v| (v > a) ifTrue { v } ifFalse { a } }
+        e = z map { |v| Math exp(v - m) }
+        total = e reduce(0.0) { |a, v| a + v }
+        e map { |v| v / total }
+    }
+
+    _sigmoid(z) {
+        (z >= 0) ifTrue { return 1.0 / (1.0 + Math exp(-z)) }
+        e = Math exp(z)
+        e / (1.0 + e)
+    }
+
+    // the scores of an augmented row xa (ending in 1) under the flat theta
+    _scores(theta, xa, outs, w) {
+        (0..(outs - 1)) map { |o|
+            base = o * w
+            z = 0.0
+            j = 0
+            { j < w } whileTrue {
+                z = z + (theta at(base + j)) * (xa at(j))
+                j = j + 1
+            }
+            z
+        }
+    }
+
+    // the mean weighted log loss plus the penalty, both divided by C * n
+    _objective(theta, prob) {
+        xa = prob get("xa")
+        y = prob get("y")
+        s = prob get("s")
+        n = prob get("n")
+        d = prob get("d")
+        outs = prob get("outs")
+        w = d + 1
+        loss = 0.0
+        i = 0
+        { i < n } whileTrue {
+            z = self _scores(theta, xa at(i), outs, w)
+            l = 0.0
+            (outs == 1) ifTrue {
+                zz = z at(0)
+                // log(1 + exp(-|z|)) + max(z, 0) - y z: no overflow either way
+                l = Math log(1.0 + Math exp(-(zz abs))) + ((zz > 0) ifTrue { zz } ifFalse { 0.0 })
+                (y at(i) == 1) ifTrue { l = l - zz }
+            } ifFalse {
+                m = z reduce(z at(0)) { |a, v| (v > a) ifTrue { v } ifFalse { a } }
+                se = z reduce(0.0) { |a, v| a + Math exp(v - m) }
+                l = m + Math log(se) - z at(y at(i))
+            }
+            loss = loss + (s at(i)) * l
+            i = i + 1
+        }
+        (loss / n) + 0.5 * (prob get("pen")) * (self _penaltySum(theta, outs, w))
+    }
+
+    // the sum of the squared weights (not the intercepts)
+    _penaltySum(theta, outs, w) {
+        sum = 0.0
+        o = 0
+        { o < outs } whileTrue {
+            j = 0
+            { j < w - 1 } whileTrue {
+                v = theta at(o * w + j)
+                sum = sum + v * v
+                j = j + 1
+            }
+            o = o + 1
+        }
+        sum
+    }
+
+    // [gradient, Hessian] of the objective at theta
+    _gradHess(theta, prob) {
+        xa = prob get("xa")
+        y = prob get("y")
+        s = prob get("s")
+        n = prob get("n")
+        d = prob get("d")
+        outs = prob get("outs")
+        w = d + 1
+        np = outs * w
+        g = (0..(np - 1)) map { |j| 0.0 }
+        h = (0..(np - 1)) map { |j| (0..(np - 1)) map { |q| 0.0 } }
+        i = 0
+        { i < n } whileTrue {
+            r = xa at(i)
+            si = s at(i)
+            p = self _probs(self _scores(theta, r, outs, w))
+            a = 0
+            { a < outs } whileTrue {
+                // residual: probability minus target, for output a
+                target = (outs == 1) ifTrue { y at(i) } ifFalse { (y at(i) == a) ifTrue { 1 } ifFalse { 0 } }
+                res = si * ((p at(a)) - target)
+                j = 0
+                { j < w } whileTrue {
+                    g setAt(a * w + j, g at(a * w + j) + res * (r at(j)))
+                    j = j + 1
+                }
+                // curvature between outputs a and b: s p_a (1 - p_a) for one
+                // output, s p_a (delta_ab - p_b) for the softmax
+                b = 0
+                { b < outs } whileTrue {
+                    c = (outs == 1) ifTrue { si * (p at(0)) * (1.0 - p at(0)) } ifFalse {
+                        si * (p at(a)) * (((a == b) ifTrue { 1.0 } ifFalse { 0.0 }) - p at(b))
+                    }
+                    (c != 0) ifTrue {
+                        j = 0
+                        { j < w } whileTrue {
+                            row = h at(a * w + j)
+                            cj = c * (r at(j))
+                            q = 0
+                            { q < w } whileTrue {
+                                row setAt(b * w + q, row at(b * w + q) + cj * (r at(q)))
+                                q = q + 1
+                            }
+                            j = j + 1
+                        }
+                    }
+                    b = b + 1
+                }
+                a = a + 1
+            }
+            i = i + 1
+        }
+        pen = prob get("pen")
+        g = g map { |v| v / n }
+        h = h map { |row| row map { |v| v / n } }
+        o = 0
+        { o < outs } whileTrue {
+            j = 0
+            { j < d } whileTrue {
+                q = o * w + j
+                g setAt(q, g at(q) + pen * (theta at(q)))
+                (h at(q)) setAt(q, (h at(q)) at(q) + pen)
+                j = j + 1
+            }
+            // the softmax doesn't change when every intercept moves together,
+            // so that direction has no curvature: a little damping there
+            // keeps the system solvable (it changes the step, not the answer)
+            (outs > 1) ifTrue {
+                q = o * w + d
+                (h at(q)) setAt(q, (h at(q)) at(q) + 0.0001)
+            }
+            o = o + 1
+        }
+        [g, h]
+    }
+
+    // x solving a x = b (Gaussian elimination with partial pivoting); nil
+    // when a is singular
+    _solve(a, b) {
+        n = b size
+        m = a map { |row| [] + row }
+        v = [] + b
+        col = 0
+        { col < n } whileTrue {
+            piv = col
+            r = col + 1
+            { r < n } whileTrue {
+                (((m at(r)) at(col)) abs > ((m at(piv)) at(col)) abs) ifTrue { piv = r }
+                r = r + 1
+            }
+            (((m at(piv)) at(col)) abs < 0.000000000001) ifTrue { return nil }
+            (piv != col) ifTrue {
+                t = m at(col)
+                m setAt(col, m at(piv))
+                m setAt(piv, t)
+                tv = v at(col)
+                v setAt(col, v at(piv))
+                v setAt(piv, tv)
+            }
+            pr = m at(col)
+            pv = pr at(col)
+            r = col + 1
+            { r < n } whileTrue {
+                rr = m at(r)
+                f = (rr at(col)) / pv
+                (f != 0) ifTrue {
+                    q = col
+                    { q < n } whileTrue {
+                        rr setAt(q, rr at(q) - f * (pr at(q)))
+                        q = q + 1
+                    }
+                    v setAt(r, v at(r) - f * (v at(col)))
+                }
+                r = r + 1
+            }
+            col = col + 1
+        }
+        out = v map { |e| 0.0 }
+        i = n - 1
+        { i >= 0 } whileTrue {
+            row = m at(i)
+            sum = v at(i)
+            q = i + 1
+            { q < n } whileTrue {
+                sum = sum - (row at(q)) * (out at(q))
+                q = q + 1
+            }
+            out setAt(i, sum / (row at(i)))
+            i = i - 1
+        }
+        out
+    }
+
+    _dot(a, b) {
+        (b == nil) ifTrue { return 0 }
+        sum = 0.0
+        a size times { |j| sum = sum + (a at(j)) * (b at(j)) }
+        sum
+    }
+
+    // a + t * b
+    _axpy(a, t, b) { (0..(a size - 1)) map { |j| (a at(j)) + t * (b at(j)) } }
+}

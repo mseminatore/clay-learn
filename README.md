@@ -1,7 +1,7 @@
 # learn
 
 Machine learning for [Clay](https://github.com/mseminatore/clay) beyond neural networks:
-k-nearest neighbours, baselines, scaling and imputing, pipelines, metrics, train/test splits,
+k-nearest neighbours, logistic regression, baselines, scaling and imputing, pipelines, metrics, train/test splits,
 cross-validation and grid search. Networks from the [ann](https://github.com/mseminatore/clay-ann)
 brick work as models too, so every model is tested and scored the same way. Needs Clay 0.3.17 or
 later.
@@ -41,6 +41,7 @@ Every model has `fit(x, y)`, which returns the model; `predict(x)`, an Array of 
 |---------|-------|
 | `Learn knnClassifier(opts)` | the most common label among the `k` nearest training rows |
 | `Learn knnRegressor(opts)` | the mean target of the `k` nearest training rows |
+| `Learn logisticRegression(opts)` | a weight per feature, and a probability for each class from their weighted sum |
 | `Learn baseline(opts)` | a model that ignores the inputs: the score a real model must beat |
 | `Learn annClassifier(block, opts)` | an ann network ([below](#ann-networks)) |
 
@@ -64,6 +65,25 @@ proportions, so its ROC AUC is 0.5.
 
 ```clay continue
 (Learn baseline fit(xTrain, yTrain)) score(xTest, yTest)   // => 0.6666667
+```
+
+Logistic regression fits a weight to each feature and an intercept, and turns their weighted sum
+into a probability: a sigmoid for two classes, a softmax over a row of weights per class for more.
+It minimizes the log loss plus an L2 penalty on the weights, as scikit-learn's `LogisticRegression`
+does, and gives the same weights. Options: `C` (1.0), how loosely to fit: a smaller `C` keeps the
+weights smaller; `classWeight: "balanced"`, to count each class as much as the others however many
+rows it has; `maxIter` (100) and `tol` (0.000001) for the fit, which is Newton's method and takes a
+few steps. `coef` gives the weights (a row per class for more than two), `intercept` the
+intercept, `decisionFunction(x)` each row's weighted sum (above 0 means the second class), and
+`converged` whether the fit reached the minimum. Scale the columns first: the penalty treats
+every weight the same, so it should see them on the same scale.
+
+```clay continue
+lr = Learn logisticRegression fit(xTrain, yTrain)
+lr predict([[0, 1], [7, 9]])             // => [small, large]
+lr coef size                             // => 2
+((lr predictProba([[5, 5]])) at(0)) map { |p| Math round(p * 100) / 100.0 }   // => [0.25, 0.75]
+lr score(xTest, yTest)                   // => 1
 ```
 
 ## Preparing rows

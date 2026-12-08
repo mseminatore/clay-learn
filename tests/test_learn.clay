@@ -118,6 +118,95 @@ Test describe("knnRegressor") {
     }
 }
 
+// within 0.001 of each other, element by element (Arrays of numbers, or of rows)
+near = { |a, b|
+    (a type == "Array") ifTrue {
+        ((b type == "Array") && (a size == b size)) ifFalse { return false }
+        ok = true
+        a size times { |i| (near(a at(i), b at(i))) ifFalse { ok = false } }
+        ok
+    } ifFalse { (a - b) abs < 0.001 }
+}
+
+Test describe("logisticRegression") {
+    // two overlapping groups: the expected values are scikit-learn's
+    // LogisticRegression on the same rows
+    lx = [[1, 2], [2, 1], [2, 3], [3, 3], [4, 2], [3, 5], [5, 4], [6, 5], [5, 6], [7, 7], [4, 4], [6, 3]]
+    ly = ["no", "no", "no", "no", "yes", "no", "yes", "yes", "yes", "yes", "no", "yes"]
+    lr = Learn logisticRegression fit(lx, ly)
+    Test it("fits what scikit-learn fits, with an L2 penalty") {
+        Test assertTrue(near(lr coef, [1.409, -0.0821]))
+        Test assertTrue(near(lr intercept, -5.3299))
+        Test assertTrue(near((lr predictProba([[4, 3]])) at(0), [0.4851, 0.5149]))
+        Test assertEqual(lr predict([[1, 1], [4, 3], [7, 6]]), ["no", "yes", "yes"])
+        Test assertEqual(lr classes, ["no", "yes"])
+        Test assertEqual(lr isClassifier, true)
+        Test assertEqual(lr converged, true)
+    }
+    Test it("penalizes the weights more with a smaller C") {
+        small = Learn logisticRegression(#{C: 0.1}) fit(lx, ly)
+        Test assertTrue(near(small coef, [0.4566, 0.1178]))
+        Test assertTrue(near(small intercept, -2.2658))
+        Test assertEqual(small predict([[4, 3]]), ["no"])
+    }
+    Test it("weights the classes evenly with classWeight balanced") {
+        y2 = ["no", "no", "no", "no", "yes", "no", "yes", "yes", "yes", "yes", "no", "no"]
+        Test assertTrue(near((Learn logisticRegression fit(lx, y2)) coef, [0.7639, 0.3166]))
+        bal = Learn logisticRegression(#{classWeight: "balanced"}) fit(lx, y2)
+        Test assertTrue(near(bal coef, [0.8116, 0.2568]))
+        Test assertTrue(near(bal intercept, -4.4328))
+    }
+    Test it("gives a linear score whose sign is the prediction") {
+        z = lr decisionFunction([[1, 1], [7, 6]])
+        Test assertTrue((z at(0)) < 0)
+        Test assertTrue((z at(1)) > 0)
+        Test assertTrue(near(z at(0), 1.409 - 0.0821 - 5.3299))
+    }
+    Test it("uses a softmax for more than two classes") {
+        x3 = [[0, 0], [1, 0], [0, 1], [5, 0], [6, 1], [5, 1], [0, 5], [1, 6], [0, 6], [3, 3]]
+        m = Learn logisticRegression fit(x3, [0, 0, 0, 1, 1, 1, 2, 2, 2, 0])
+        Test assertTrue(near(m coef, [[-0.343, -0.3305], [0.8701, -0.5101], [-0.5272, 0.8406]]))
+        Test assertTrue(near(m intercept, [2.7316, -1.3397, -1.3919]))
+        Test assertTrue(near((m predictProba([[3, 3]])) at(0), [0.5912, 0.224, 0.1848]))
+        Test assertEqual(m predict([[6, 0], [0, 7], [1, 1]]), [1, 2, 0])
+        Test assertEqual(((m decisionFunction([[3, 3]])) at(0)) size, 3)
+    }
+    Test it("stops at the minimum on unscaled columns too") {
+        // columns a thousand times apart: 32-bit floats run out of digits
+        // before the gradient reaches tol, and fit stops there (scikit-learn
+        // gives the same weights; the penalty makes them differ from the
+        // scaled fit's)
+        wide = lx map { |r| [(r at(0)) * 1000, r at(1)] }
+        m = Learn logisticRegression fit(wide, ly)
+        Test assertEqual(m converged, true)
+        Test assertTrue(m nIter < 100)
+        Test assertTrue(near(m coef, [0.013586, -0.6748]))
+        // the loss is nearly flat along the intercept here, so where 32-bit
+        // floats stop varies a little with the platform's exp
+        Test assertTrue(((m intercept) + 52.3177) abs < 0.1)
+        Test assertEqual(m predict(wide), lr predict(lx))
+    }
+    Test it("works in pipelines, cross-validation and grid search") {
+        cv = Learn crossValidate({ Learn pipeline([Learn standardScaler, Learn logisticRegression]) }, lx, ly, #{k: 3, seed: 1, metric: "rocAuc", positive: "yes"})
+        Test assertEqual((cv get("scores")) size, 3)
+        gs = Learn gridSearch({ |p| Learn logisticRegression(p) }, #{C: [0.01, 1]}, lx, ly, #{k: 3, seed: 1, metric: "logLoss"})
+        Test assertEqual(gs get("best"), #{C: 1})
+    }
+    Test it("explains misuse") {
+        Test assertRaises({ Learn logisticRegression(#{C: 0}) })
+        Test assertRaises({ Learn logisticRegression(#{C: "big"}) })
+        Test assertRaises({ Learn logisticRegression(#{classWeight: "heavy"}) })
+        Test assertRaises({ Learn logisticRegression(#{maxIter: 0}) })
+        Test assertRaises({ Learn logisticRegression(#{tol: -1}) })
+        Test assertRaises({ Learn logisticRegression(#{penalty: "l1"}) })
+        Test assertRaises({ Learn logisticRegression predict(lx) })
+        Test assertRaises({ Learn logisticRegression coef })
+        Test assertRaises({ Learn logisticRegression fit(lx, lx map { |r| "same" }) })
+        Test assertRaises({ Learn logisticRegression fit([[1, nil], [2, 3]], [0, 1]) })
+        Test assertRaises({ lr predict([[1, 2, 3]]) })
+    }
+}
+
 Test describe("baseline") {
     Test it("predicts the most frequent label, with the training shares") {
         b = Learn baseline fit(xs, ys)
