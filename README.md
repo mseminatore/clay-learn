@@ -45,7 +45,8 @@ Math round((cv get("mean")) * 100) / 100.0          // => 0.93
 - **Choosing a model:** train/test splits, k-fold and stratified folds, cross-validation with
   any metrics, and grid search over a model's settings.
 - **Speed:** the optional [learn-native](https://github.com/mseminatore/clay-learn-native) brick
-  runs k-NN and the imputer in C, with the same results, 5 to 25 times faster.
+  runs k-NN, the imputer and logistic regression's fitting in C, with the same results, 5 to 25
+  times faster.
 
 ## Documentation
 
@@ -70,7 +71,7 @@ clay bricks add github.com/mseminatore/clay-learn learn
 ```
 
 then `import("learn")`. It needs Clay 0.3.17 or later, and is plain Clay: no C compiler needed.
-For k-NN and the imputer in C, add learn-native too:
+For k-NN, the imputer and logistic regression in C, add learn-native too:
 
 ```sh
 clay bricks add github.com/mseminatore/clay-learn-native learn-native

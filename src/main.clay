@@ -53,7 +53,7 @@ Learn = Object clone {
     r2(y, p) { LearnMetrics r2(y, p) }
 
     // ---- the C kernel ----
-    // whether k-NN and the imputer run their searches in C (import the
+    // whether k-NN, the imputer and logistic regression do their sums in C (import the
     // learn-native brick next to learn: same results, faster)
     native() { LearnData native }
     // useNative(false) runs them in Clay even with learn-native imported

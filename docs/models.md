@@ -139,7 +139,8 @@ log losses)`, with the intercept not penalized.
 | `decisionFunction(x)` | each row's weighted sum (for more classes, a row of them per class) |
 | `nIter`, `converged` | how many steps the fit took, and whether it reached the minimum (false only if it stopped at `maxIter`) |
 
-Fitting is Newton's method: a handful of steps, well under a second for a few thousand rows.
+Fitting is Newton's method: a handful of steps, about a quarter of a second for 768 rows of 8
+columns, or a tenth of that with [learn-native](#faster-with-learn-native).
 It works on the columns standardized, whatever their units, and gives the weights back in the
 columns' own units, so unscaled columns fit accurately too. Still, scale the columns first, in
 a [pipeline](preparing-data.md#pipelines): the penalty treats every weight the same, which is
@@ -276,16 +277,28 @@ pipeline is the same idea, with `fit(x)` and `transform(x)`: see
 ## Faster with learn-native
 
 The [learn-native](https://github.com/mseminatore/clay-learn-native) brick is a C kernel for the
-distance work of k-nearest neighbours and the [k-NN imputer](preparing-data.md#filling-in-missing-values).
-Import it next to learn and both use it by themselves: the same results, to the last bit, about
-20 times faster for k-NN and 5 times for the imputer. It is a native brick, compiled with your C
+heavy loops of three of learn's parts: the distances of k-nearest neighbours and of the
+[k-NN imputer](preparing-data.md#filling-in-missing-values), and the sums over the rows that
+fitting logistic regression repeats at each step. Import it next to learn and they use it by
+themselves, with the same results, to the last bit:
+
+| | learn alone | with learn-native |
+|---|---|---|
+| k-NN predictions for 154 rows (614 training rows, 8 columns) | 307 ms | 13 ms |
+| k-NN imputer, fit and fill 768 rows | 970 ms | 205 ms |
+| logistic regression, fit 768 rows of 8 columns | 220 ms | 21 ms |
+| logistic regression, 5-fold cross-validation in a pipeline | 890 ms | 220 ms |
+
+Around the kernel the rest stays in Clay (checking the rows, scaling, scoring), which is why
+cross-validation gains less than a single fit. It is a native brick, compiled with your C
 compiler the first time it is imported, which is why it is separate: learn itself needs no
-compiler.
+compiler. Logistic regression needs learn-native 0.2.0 or later; with an older one, it runs in
+Clay and the rest still uses the kernel.
 
 ```clay norun
 import("learn")
 import("learn-native")
-Learn native                 // true: k-NN and the imputer search in C
+Learn native                 // true: the kernel is in use
 ```
 
 `Learn native` says whether the kernel is in use; `Learn useNative(false)` goes back to the Clay

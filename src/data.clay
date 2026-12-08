@@ -10,7 +10,7 @@ LearnData = Object clone {
     _native = nil        // whether learn-native's LearnNative is there (nil: not looked yet)
     _nativeOff = false   // Learn useNative(false)
 
-    // Whether to run the distance work in C: when the learn-native brick is
+    // Whether to run the heavy loops in C: when the learn-native brick is
     // imported (it gives the same results, faster), unless turned off
     native() {
         _nativeOff ifTrue { return false }
@@ -21,6 +21,13 @@ LearnData = Object clone {
             } catch { |e| false }
         }
         _native
+    }
+
+    // Whether the kernel in use has a method (a newer learn needs a newer
+    // learn-native for its newer parts; an older one still serves the rest)
+    nativeHas(name) {
+        (self native) ifFalse { return false }
+        LearnNativeMatrix hasMethod(name)
     }
 
     // x as an Array of rows, all the same length, of numbers (or nil, when

@@ -130,6 +130,8 @@ LearnLogistic = Object clone {
         outs = (k == 2) ifTrue { 1 } ifFalse { k }
         prob = #{xa: xa, y: yi, s: s, n: n, d: d, outs: outs, pen: 1.0 / (_C * n),
                  inv: sd map { |v| 1.0 / (v * v) }}
+        // the sums over the rows in C (learn-native), when it is there
+        (LearnData nativeHas("logisticSums")) ifTrue { prob set("xm", LearnNative matrix(xa)) }
 
         theta = (0..(outs * (d + 1) - 1)) map { |j| 0.0 }
         f = self _objective(theta, prob)
@@ -292,13 +294,25 @@ LearnLogistic = Object clone {
     }
 
     // The loss and its gradient and Hessian, below, go through the rows in
-    // order, each sum from 0.0, as the learn-native kernel does too (it
-    // must give the same bits): a row's score is
+    // order, each sum from 0.0, as the learn-native kernel does too
+    // (logisticLoss and logisticSums: it must give the same bits, and its
+    // tests check that against a copy of these steps): a row's score is
     //   z = 0.0, then z = z + theta at(j) * row at(j) for j in 0..d
     // (the row ends in 1, so the intercept comes last).
 
     // the mean weighted log loss plus the penalty, both divided by C * n
     _objective(theta, prob) {
+        outs = prob get("outs")
+        xm = prob get("xm")
+        loss = (xm != nil) ifTrue { xm logisticLoss(theta, prob get("y"), prob get("s"), outs) } ifFalse {
+            self _lossSum(theta, prob)
+        }
+        ((loss / prob get("n")) + 0.5 * (prob get("pen")) *
+            (self _penaltySum(theta, outs, prob get("d") + 1, prob get("inv"))))
+    }
+
+    // the sum over the rows of each row's weight times its log loss
+    _lossSum(theta, prob) {
         xa = prob get("xa")
         y = prob get("y")
         s = prob get("s")
@@ -322,28 +336,28 @@ LearnLogistic = Object clone {
                 loss = loss + (s at(i)) * l
                 i = i + 1
             }
-        } ifFalse {
-            { i < n } whileTrue {
-                z = self _scores(theta, xa at(i), outs, w)
-                // log(sum exp z) = m + log(1 + the other terms), m the largest
-                top = 0
-                q = 1
-                { q < outs } whileTrue {
-                    (z at(q) > z at(top)) ifTrue { top = q }
-                    q = q + 1
-                }
-                m = z at(top)
-                rest = 0.0
-                q = 0
-                { q < outs } whileTrue {
-                    (q != top) ifTrue { rest = rest + Math exp(z at(q) - m) }
-                    q = q + 1
-                }
-                loss = loss + (s at(i)) * (m + self _log1p(rest) - z at(y at(i)))
-                i = i + 1
-            }
+            return loss
         }
-        (loss / n) + 0.5 * (prob get("pen")) * (self _penaltySum(theta, outs, w, prob get("inv")))
+        { i < n } whileTrue {
+            z = self _scores(theta, xa at(i), outs, w)
+            // log(sum exp z) = m + log(1 + the other terms), m the largest
+            top = 0
+            q = 1
+            { q < outs } whileTrue {
+                (z at(q) > z at(top)) ifTrue { top = q }
+                q = q + 1
+            }
+            m = z at(top)
+            rest = 0.0
+            q = 0
+            { q < outs } whileTrue {
+                (q != top) ifTrue { rest = rest + Math exp(z at(q) - m) }
+                q = q + 1
+            }
+            loss = loss + (s at(i)) * (m + self _log1p(rest) - z at(y at(i)))
+            i = i + 1
+        }
+        loss
     }
 
     // the sum of the squared weights (not the intercepts), in the columns'
@@ -370,10 +384,19 @@ LearnLogistic = Object clone {
         d = prob get("d")
         w = d + 1
         np = outs * w
-        g = (0..(np - 1)) map { |j| 0.0 }
-        h = (0..(np - 1)) map { |j| (0..(np - 1)) map { |q| 0.0 } }
+        g = nil
+        h = nil
         // the sums over the rows, into g and h's upper triangle
-        (outs == 1) ifTrue { self _sumsBinary(theta, prob, g, h) } ifFalse { self _sumsSoftmax(theta, prob, g, h) }
+        xm = prob get("xm")
+        (xm != nil) ifTrue {
+            sums = xm logisticSums(theta, prob get("y"), prob get("s"), outs)
+            g = sums at(0)
+            h = sums at(1)
+        } ifFalse {
+            g = (0..(np - 1)) map { |j| 0.0 }
+            h = (0..(np - 1)) map { |j| (0..(np - 1)) map { |q| 0.0 } }
+            (outs == 1) ifTrue { self _sumsBinary(theta, prob, g, h) } ifFalse { self _sumsSoftmax(theta, prob, g, h) }
+        }
         // the Hessian is symmetric: copy the upper triangle down
         a = 1
         { a < np } whileTrue {
