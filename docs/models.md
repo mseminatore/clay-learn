@@ -278,9 +278,10 @@ pipeline is the same idea, with `fit(x)` and `transform(x)`: see
 ## Faster with learn-native
 
 The [learn-native](https://github.com/mseminatore/clay-learn-native) brick is a C kernel for the
-heavy loops of three of learn's parts: the distances of k-nearest neighbours and of the
-[k-NN imputer](preparing-data.md#filling-in-missing-values), and the sums over the rows that
-fitting logistic regression repeats at each step. Import it next to learn and they use it by
+heavy loops of learn's parts: the distances of k-nearest neighbours, of the
+[k-NN imputer](preparing-data.md#filling-in-missing-values), of [k-means](clustering.md) and of
+the [silhouette score](metrics.md#clustering), and the sums over the rows that fitting logistic
+regression repeats at each step. Import it next to learn and they use it by
 themselves, with the same results, to the last bit:
 
 | | learn alone | with learn-native |
@@ -289,12 +290,14 @@ themselves, with the same results, to the last bit:
 | k-NN imputer, fit and fill 768 rows | 970 ms | 205 ms |
 | logistic regression, fit 768 rows of 8 columns | 220 ms | 21 ms |
 | logistic regression, 5-fold cross-validation in a pipeline | 890 ms | 220 ms |
+| k-means, 8 clusters, 10 starts, 768 rows | 6.9 s | 94 ms |
+| silhouette score of 768 rows | 1.2 s | 22 ms |
 
 Around the kernel the rest stays in Clay (checking the rows, scaling, scoring), which is why
 cross-validation gains less than a single fit. It is a native brick, compiled with your C
 compiler the first time it is imported, which is why it is separate: learn itself needs no
-compiler. Logistic regression needs learn-native 0.2.0 or later; with an older one, it runs in
-Clay and the rest still uses the kernel.
+compiler. Logistic regression needs learn-native 0.2.0 or later, and k-means and the silhouette
+0.3.0 or later; with an older one, they run in Clay and the rest still uses the kernel.
 
 ```clay norun
 import("learn")

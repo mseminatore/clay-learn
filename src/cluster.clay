@@ -117,15 +117,16 @@ LearnKMeans = Object clone {
             raise(who + ": init's rows have ${(_init at(0)) size} values, the rows have ${d}")
         }
         tol = _tol * (self _meanVariance(xs, d))
+        xm = self _matrix(xs)
         r = LearnRandom new(_seed)
         best = nil
         _nInit times {
             start = (_init type == "Array") ifTrue { _init map { |c| [] + c } } ifFalse {
                 (_init == "random") ifTrue { (r order(n) slice(0, _k)) map { |i| [] + (xs at(i)) } } ifFalse {
-                    self _plusPlus(xs, r)
+                    self _plusPlus(xs, xm, r)
                 }
             }
-            one = self _lloyd(xs, start, tol)
+            one = self _lloyd(xs, xm, start, tol)
             ((best == nil) || ((one get("inertia")) < (best get("inertia")))) ifTrue { best = one }
         }
         _d = d
@@ -143,7 +144,8 @@ LearnKMeans = Object clone {
     // the cluster of each row's nearest center
     predict(x) {
         self _checkFitted("predict")
-        (self _assign(self _rowsFor(x, "predict"), _centers)) at(0)
+        xs = self _rowsFor(x, "predict")
+        (self _step(xs, self _matrix(xs), _centers, false)) at(0)
     }
 
     // each row's distance to each center: a row of k distances per row
@@ -159,27 +161,31 @@ LearnKMeans = Object clone {
     // y is ignored
     score(x, y = nil) {
         self _checkFitted("score")
-        0.0 - ((self _assign(self _rowsFor(x, "score"), _centers)) at(2))
+        xs = self _rowsFor(x, "score")
+        0.0 - ((self _step(xs, self _matrix(xs), _centers, false)) at(2))
     }
 
     _checkFitted(what) {
         (_centers == nil) ifTrue { raise("LearnKMeans " + what + ": fit it first") }
     }
 
+    // the rows as Floats, as fit takes them
     _rowsFor(x, what) {
         xs = LearnData rows(x, "LearnKMeans " + what)
         ((xs at(0)) size != _d) ifTrue {
             raise("LearnKMeans " + what + ": rows have ${(xs at(0)) size} values, the training rows had ${_d}")
         }
-        xs
+        xs map { |r| r map { |v| v toFloat } }
     }
+
+    // the rows in C (learn-native), when it is there and has k-means
+    _matrix(xs) { (LearnData nativeHas("kmeansStep")) ifTrue { LearnNative matrix(xs) } ifFalse { nil } }
 
     // ---- fitting ----
 
     // One start of Lloyd's algorithm, as scikit-learn's _kmeans_single_lloyd:
     // #{centers, labels, inertia, nIter, converged}
-    _lloyd(xs, centers, tol) {
-        n = xs size
+    _lloyd(xs, xm, centers, tol) {
         k = centers size
         d = (xs at(0)) size
         old = nil
@@ -188,24 +194,11 @@ LearnKMeans = Object clone {
         small = false
         i = 0
         { i < _maxIter } whileTrue {
-            a = self _assign(xs, centers)
+            a = self _step(xs, xm, centers, true)
             labels = a at(0)
             dist = a at(1)
-            sums = []
-            counts = []
-            k times {
-                z = []
-                d times { z append(0.0) }
-                sums append(z)
-                counts append(0)
-            }
-            n times { |r|
-                c = labels at(r)
-                s = sums at(c)
-                row = xs at(r)
-                d times { |j| s setAt(j, (s at(j)) + (row at(j))) }
-                counts setAt(c, (counts at(c)) + 1)
-            }
+            sums = a at(3)
+            counts = a at(4)
             self _relocate(xs, labels, dist, sums, counts)
             next = []
             k times { |c|
@@ -228,12 +221,38 @@ LearnKMeans = Object clone {
             old = labels
         }
         // the last step moved the centers: the labels and inertia are for where they are now
-        a = self _assign(xs, centers)
+        a = self _step(xs, xm, centers, false)
         #{centers: centers, labels: a at(0), inertia: a at(2), nIter: i, converged: strict || small}
     }
 
     // [each row's nearest center (the first, on a tie), its squared distance
-    // to it, the sum of those]
+    // to it, the sum of those], and with sums [..., each cluster's sum of its
+    // rows, its count of rows]: in C (xm) when it is there, the same to the bit
+    _step(xs, xm, centers, sums) {
+        (xm != nil) ifTrue { return xm kmeansStep(centers) }
+        a = self _assign(xs, centers)
+        sums ifFalse { return a }
+        k = centers size
+        d = (xs at(0)) size
+        labels = a at(0)
+        ss = []
+        counts = []
+        k times {
+            z = []
+            d times { z append(0.0) }
+            ss append(z)
+            counts append(0)
+        }
+        xs size times { |r|
+            c = labels at(r)
+            s = ss at(c)
+            row = xs at(r)
+            d times { |j| s setAt(j, (s at(j)) + (row at(j))) }
+            counts setAt(c, (counts at(c)) + 1)
+        }
+        a + [ss, counts]
+    }
+
     _assign(xs, centers) {
         k = centers size
         d = (xs at(0)) size
@@ -287,14 +306,14 @@ LearnKMeans = Object clone {
     // at random, then each next one the best of 2 + ln(k) rows drawn with
     // probability in proportion to their squared distance to the nearest
     // center so far (best: the one that leaves the smallest sum of those)
-    _plusPlus(xs, r) {
+    _plusPlus(xs, xm, r) {
         n = xs size
-        d = (xs at(0)) size
         trials = 2 + (Math floor(Math log(_k))) toInt
         first = xs at(r below(n))
         centers = [[] + first]
-        closest = xs map { |row| self _sqDist(row, first, d) }
-        pot = closest reduce(0.0) { |a, v| a + v }
+        a = self _nearer(xs, xm, first, nil)
+        closest = a at(0)
+        pot = a at(1)
         (_k - 1) times {
             cum = []
             acc = 0.0
@@ -308,19 +327,11 @@ LearnKMeans = Object clone {
             trials times {
                 cand = self _searchSorted(cum, (r float) * pot)
                 row = xs at(cand)
-                dc = []
-                sum = 0.0
-                n times { |i|
-                    v = self _sqDist(xs at(i), row, d)
-                    m = closest at(i)
-                    (v < m) ifTrue { m = v }
-                    dc append(m)
-                    sum = sum + m
-                }
-                ((bestPot == nil) || (sum < bestPot)) ifTrue {
-                    bestPot = sum
+                a = self _nearer(xs, xm, row, closest)
+                ((bestPot == nil) || ((a at(1)) < bestPot)) ifTrue {
+                    bestPot = a at(1)
                     bestRow = row
-                    bestDist = dc
+                    bestDist = a at(0)
                 }
             }
             centers append([] + bestRow)
@@ -328,6 +339,24 @@ LearnKMeans = Object clone {
             pot = bestPot
         }
         centers
+    }
+
+    // [each row's squared distance to row, or the smaller of that and its
+    // closest so far (closest nil: none yet), the sum of those]: in C (xm)
+    // when it is there
+    _nearer(xs, xm, row, closest) {
+        (xm != nil) ifTrue { return xm kmeansNearer(row, closest) }
+        d = row size
+        out = []
+        sum = 0.0
+        xs size times { |i|
+            v = self _sqDist(xs at(i), row, d)
+            m = v
+            ((closest != nil) && ((closest at(i)) <= v)) ifTrue { m = closest at(i) }
+            out append(m)
+            sum = sum + m
+        }
+        [out, sum]
     }
 
     // the first index whose running sum is at least v (the last, past the end)

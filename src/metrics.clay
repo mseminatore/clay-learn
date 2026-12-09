@@ -206,7 +206,8 @@ LearnMetrics = Object clone {
     // cluster than to the next nearest one, from -1 (in the wrong cluster)
     // through 0 (between two) to 1 (well inside its own). For choosing k,
     // where inertia only ever falls. Labels may be any values; it needs 2 to
-    // n - 1 clusters. Euclidean distances, O(n^2): a few thousand rows
+    // n - 1 clusters. Euclidean distances, O(n^2): a few thousand rows (more
+    // with learn-native)
     silhouette(x, labels) {
         s = self silhouetteSamples(x, labels)
         (s reduce(0.0) { |a, v| a + v }) / s size
@@ -217,7 +218,7 @@ LearnMetrics = Object clone {
     // nearest other cluster (0 for a row alone in its cluster)
     silhouetteSamples(x, labels) {
         who = "Learn silhouette"
-        xs = LearnData rows(x, who)
+        xs = (LearnData rows(x, who)) map { |r| r map { |v| v toFloat } }
         n = xs size
         ys = LearnData labels(labels, n, who)
         classes = LearnData classes(ys)
@@ -230,7 +231,32 @@ LearnMetrics = Object clone {
         counts = []
         nc times { counts append(0) }
         c each { |k| counts setAt(k, (counts at(k)) + 1) }
-        // sums at(i) at(k): the sum of row i's distances to the rows of cluster k
+        sums = self _silhouetteSums(xs, c, nc)
+        (0..(n - 1)) map { |i|
+            ci = c at(i)
+            own = counts at(ci)
+            (own == 1) ifTrue { 0.0 } ifFalse {
+                si = sums at(i)
+                a = (si at(ci)) / (own - 1)
+                b = nil
+                nc times { |k|
+                    (k != ci) ifTrue {
+                        m = (si at(k)) / (counts at(k))
+                        ((b == nil) || (m < b)) ifTrue { b = m }
+                    }
+                }
+                top = Math max(a, b)
+                (top == 0) ifTrue { 0.0 } ifFalse { (b - a) / top }
+            }
+        }
+    }
+
+    // sums at(i) at(k): the sum of row i's distances to the rows of cluster k
+    // (c: each row's cluster index, of nc). In C (learn-native) when it is
+    // there, the same to the bit
+    _silhouetteSums(xs, c, nc) {
+        (LearnData nativeHas("silhouetteSums")) ifTrue { return (LearnNative matrix(xs)) silhouetteSums(c, nc) }
+        n = xs size
         sums = []
         n times {
             z = []
@@ -258,23 +284,7 @@ LearnMetrics = Object clone {
                 j = j + 1
             }
         }
-        (0..(n - 1)) map { |i|
-            ci = c at(i)
-            own = counts at(ci)
-            (own == 1) ifTrue { 0.0 } ifFalse {
-                si = sums at(i)
-                a = (si at(ci)) / (own - 1)
-                b = nil
-                nc times { |k|
-                    (k != ci) ifTrue {
-                        m = (si at(k)) / (counts at(k))
-                        ((b == nil) || (m < b)) ifTrue { b = m }
-                    }
-                }
-                top = Math max(a, b)
-                (top == 0) ifTrue { 0.0 } ifFalse { (b - a) / top }
-            }
-        }
+        sums
     }
 
     // ---- helpers ----

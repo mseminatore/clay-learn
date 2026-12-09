@@ -57,8 +57,8 @@ Learn = Object clone {
     silhouetteSamples(x, labels) { LearnMetrics silhouetteSamples(x, labels) }
 
     // ---- the C kernel ----
-    // whether k-NN, the imputer and logistic regression do their sums in C (import the
-    // learn-native brick next to learn: same results, faster)
+    // whether k-NN, the imputer, logistic regression, k-means and the silhouette do
+    // their sums in C (import the learn-native brick next to learn: same results, faster)
     native() { LearnData native }
     // useNative(false) runs them in Clay even with learn-native imported
     useNative(on) {

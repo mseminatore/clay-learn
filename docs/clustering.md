@@ -76,8 +76,9 @@ round2 = { |v| Math round(v * 100) / 100.0 }
 
 Three clusters, clearly. `Learn silhouetteSamples` gives each row's own score, to find the rows
 that sit between clusters. The score needs 2 to n − 1 clusters, and takes any labels, so it can
-also check how well known classes separate. It measures every distance between two rows, so it
-suits up to a few thousand rows.
+also check how well known classes separate. It measures every distance between two rows: about
+a second for 768 rows in Clay, or a fiftieth of that with
+[learn-native](models.md#faster-with-learn-native).
 
 A grid search over `k` doesn't help here: a k-means model's `score` is minus its inertia, as in
 scikit-learn, and that always prefers more clusters.
@@ -115,8 +116,9 @@ km converged              // => true
 It is Lloyd's algorithm, as in scikit-learn's `KMeans`: put each row in the cluster of its
 nearest center, move each center to the mean of its rows, and repeat until no row changes
 cluster. A cluster that ends up with no rows takes the row farthest from its center. From the
-same starting centers it finds the same clusters as scikit-learn. It runs in Clay: about a
-fifth of a second for 768 rows of 8 columns and 3 clusters, from one start.
+same starting centers it finds the same clusters as scikit-learn. In Clay it takes about a
+fifth of a second for 768 rows of 8 columns and 3 clusters, from one start;
+[learn-native](models.md#faster-with-learn-native) does the work in a tenth of that or less.
 
 ## Starting centers
 
