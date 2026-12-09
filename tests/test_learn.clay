@@ -207,6 +207,65 @@ Test describe("logisticRegression") {
     }
 }
 
+// three groups of four, and a row between them; scikit-learn's KMeans gives the values
+kx = [[1, 2], [2, 1], [1.5, 1.8], [2.2, 2.4], [8, 8], [9, 8.5], [8.5, 9.2], [7.8, 9],
+      [1, 8], [2, 9], [1.5, 8.6], [0.8, 9.4], [5, 5]]
+
+Test describe("kMeans") {
+    Test it("matches scikit-learn from the same starting centers") {
+        km = Learn kMeans(#{k: 3, init: [[1, 2], [2, 1], [1.5, 1.8]]}) fit(kx)
+        Test assertEqual(km labels, [1, 1, 1, 1, 2, 2, 2, 2, 0, 0, 0, 0, 2])
+        Test assertTrue(near(km centers, [[1.325, 8.75], [1.675, 1.8], [7.66, 7.94]]))
+        Test assertTrue(near(km inertia, 25.229))
+        Test assertEqual(km nIter, 3)
+        Test assertEqual(km converged, true)
+        Test assertTrue(near(km transform([[0, 0]]), [[8.8498, 2.4588, 11.0326]]))
+        Test assertEqual(km predict([[6, 6], [0, 10]]), [2, 0])
+        Test assertTrue(near(km score(kx), -25.229))
+        km = Learn kMeans(#{k: 2, init: [[2.2, 2.4], [2, 9]]}) fit(kx)
+        Test assertEqual(km labels, [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0])
+        Test assertTrue(near(km centers, [[2.34, 2.44], [4.825, 8.7125]]))
+        Test assertTrue(near(km inertia, 120.6278))
+        Test assertEqual(km nIter, 2)
+    }
+    Test it("starts with k-means++ or at random, the same for the same seed") {
+        a = Learn kMeans(#{k: 3, seed: 5}) fit(kx)
+        Test assertEqual(a labels, (Learn kMeans(#{k: 3, seed: 5}) fit(kx)) labels)
+        Test assertTrue(a inertia <= 25.23)
+        b = Learn kMeans(#{k: 3, init: "random", seed: 5}) fit(kx)
+        Test assertEqual(b centers size, 3)
+        Test assertEqual(Learn kMeans(#{k: 3, seed: 5}) fitPredict(kx), a labels)
+    }
+    Test it("keeps the best of several starts") {
+        one = (1..20) map { |s| (Learn kMeans(#{k: 4, init: "random", nInit: 1, seed: s}) fit(kx)) inertia }
+        best = (Learn kMeans(#{k: 4, init: "random", nInit: 20, seed: 1}) fit(kx)) inertia
+        Test assertTrue(best <= one min + 0.0001)
+    }
+    Test it("gives an empty cluster the row farthest from its center") {
+        km = Learn kMeans(#{k: 3, init: [[1, 2], [1, 2], [8, 8]]}) fit(kx)
+        Test assertEqual((km labels) unique size, 3)
+    }
+    Test it("stops at maxIter") {
+        km = Learn kMeans(#{k: 2, init: [[2.2, 2.4], [2, 9]], maxIter: 1}) fit(kx)
+        Test assertEqual([km nIter, km converged], [1, false])
+    }
+    Test it("works in a pipeline, with no labels") {
+        p = Learn pipeline([Learn standardScaler, Learn kMeans(#{k: 3, seed: 1})]) fit(kx)
+        Test assertEqual((p predict(kx)) unique size, 3)
+        Test assertTrue(p score(kx) < 0)
+    }
+    Test it("explains misuse") {
+        Test assertRaises({ Learn kMeans(#{k: 0}) })
+        Test assertRaises({ Learn kMeans(#{init: "farthest"}) })
+        Test assertRaises({ Learn kMeans(#{k: 2, init: [[0, 0]]}) })
+        Test assertRaises({ Learn kMeans(#{k: 2, init: [[0, 0], [1, 1]], nInit: 3}) })
+        Test assertRaises({ Learn kMeans(#{k: 14}) fit(kx) })
+        Test assertRaises({ Learn kMeans(#{k: 2, init: [[0, 0, 0], [1, 1, 1]]}) fit(kx) })
+        Test assertRaises({ Learn kMeans predict(kx) })
+        Test assertRaises({ (Learn kMeans(#{k: 2}) fit(kx)) predict([[1, 2, 3]]) })
+    }
+}
+
 Test describe("baseline") {
     Test it("predicts the most frequent label, with the training shares") {
         b = Learn baseline fit(xs, ys)
@@ -365,6 +424,21 @@ Test describe("classification metrics") {
         Test assertRaises({ Learn accuracy([1, 0], [1]) })
         Test assertRaises({ Learn accuracy([], []) })
         Test assertRaises({ Learn accuracy([1, nil], [1, 0]) })
+    }
+}
+
+Test describe("silhouette") {
+    Test it("matches scikit-learn") {
+        labels = [1, 1, 1, 1, 2, 2, 2, 2, 0, 0, 0, 0, 2]
+        Test assertTrue(near(Learn silhouette(kx, labels), 0.7291))
+        s = Learn silhouetteSamples(kx, labels)
+        Test assertTrue(near([s at(0), s at(12)], [0.84165, -0.06752]))
+    }
+    Test it("takes any labels, and needs 2 to n - 1 clusters") {
+        Test assertTrue(near(Learn silhouette([[0, 0], [0, 1], [1, 0], [10, 10], [10, 11], [11, 10]], ["a", "a", "a", "b", "b", "b"]), 0.91962))
+        Test assertEqual(Learn silhouetteSamples([[0], [1], [9]], [0, 0, 1]) at(2), 0.0)
+        Test assertRaises({ Learn silhouette([[0], [1], [2]], [0, 0, 0]) })
+        Test assertRaises({ Learn silhouette([[0], [1], [2]], [0, 1, 2]) })
     }
 }
 

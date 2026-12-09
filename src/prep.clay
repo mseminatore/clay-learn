@@ -119,7 +119,8 @@ LearnPipeline = Object clone {
     isClassifier() { LearnData isClassifier(_steps last) }
     classes() { (_steps last) classes }
 
-    fit(x, y) {
+    // y: the labels, for a model that needs them (k-means does not)
+    fit(x, y = nil) {
         xt = x
         (_steps size - 1) times { |i| xt = ((_steps at(i)) fit(xt)) transform(xt) }
         (_steps last) fit(xt, y)
@@ -135,7 +136,7 @@ LearnPipeline = Object clone {
 
     predict(x) { (_steps last) predict(self transform(x)) }
     predictProba(x) { (_steps last) predictProba(self transform(x)) }
-    score(x, y) { (_steps last) score(self transform(x), y) }
+    score(x, y = nil) { (_steps last) score(self transform(x), y) }
 }
 
 // LearnBaseline: a model that ignores the inputs, the score any real model

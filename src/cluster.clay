@@ -1,0 +1,363 @@
+// LearnKMeans: k-means clustering (Learn kMeans), which groups rows that
+// lie close together, with no labels needed.
+//
+//   km = Learn kMeans(#{k: 3, seed: 1}) fit(x)
+//   km labels                  // each training row's cluster, 0 to k - 1
+//   km centers                 // each cluster's center: the mean of its rows
+//   km predict(xNew)           // the cluster of the nearest center
+//   km inertia                 // the sum of each row's squared distance to its center
+//
+// Fitting is Lloyd's algorithm, as scikit-learn's KMeans does it: put each
+// row in the cluster of its nearest center, move each center to the mean of
+// its rows, and repeat until no row changes cluster or the centers move less
+// than tol. A cluster left with no rows takes the row farthest from its
+// center. The starting centers come from init; with nInit above 1 it starts
+// that many times and keeps the fit with the smallest inertia.
+//
+// Options:
+//   k        the number of clusters (8)
+//   init     "k-means++" (default: spread out at random, each new center
+//            likelier the farther a row is from the centers so far, trying
+//            2 + ln(k) rows for each and keeping the best), "random" (k
+//            different rows at random), or an Array of k rows to start from
+//   nInit    how many starts (1, or 10 for "random")
+//   maxIter  the most iterations of one start (300)
+//   tol      stop when the centers moved, in all, less than tol times the
+//            mean of the columns' variances (squared) (0.0001)
+//   seed     for init, so the fit repeats exactly (nil: different every run)
+// Scale the columns first (Learn standardScaler, in a pipeline): distances
+// add up every column, so one measured in thousands outweighs the rest.
+
+LearnKMeans = Object clone {
+    _k = 8
+    _init = "k-means++"
+    _nInit = 1
+    _maxIter = 300
+    _tol = 0.0001
+    _seed = nil
+    _d = 0
+    _centers = nil
+    _labels = nil
+    _inertia = nil
+    _nIter = 0
+    _converged = false
+
+    _make(opts) {
+        who = "Learn kMeans"
+        o = LearnData options(opts, ["k", "init", "nInit", "maxIter", "tol", "seed"], who)
+        k = o get("k") ?? 8
+        ((k type != "Number") || (k < 1) || (k != k toInt)) ifTrue {
+            raise(who + ": k must be a whole number of at least 1, not " + k toString)
+        }
+        init = o get("init") ?? "k-means++"
+        given = init type == "Array"
+        (given || (init == "k-means++") || (init == "random")) ifFalse {
+            raise(who + ": init must be k-means++, random or an Array of k rows, not " + init toString)
+        }
+        (given && (init size != k)) ifTrue {
+            raise(who + ": init must have k rows (k is ${k}), not ${init size}")
+        }
+        ni = o get("nInit") ?? ((init == "random") ifTrue { 10 } ifFalse { 1 })
+        ((ni type != "Number") || (ni < 1) || (ni != ni toInt)) ifTrue {
+            raise(who + ": nInit must be a whole number of at least 1, not " + ni toString)
+        }
+        (given && (ni != 1)) ifTrue { raise(who + ": with the starting centers given, nInit must be 1") }
+        mi = o get("maxIter") ?? 300
+        ((mi type != "Number") || (mi < 1) || (mi != mi toInt)) ifTrue {
+            raise(who + ": maxIter must be a whole number of at least 1, not " + mi toString)
+        }
+        tol = o get("tol") ?? 0.0001
+        ((tol type != "Number") || (tol < 0)) ifTrue {
+            raise(who + ": tol must be a number of at least 0, not " + tol toString)
+        }
+        m = LearnKMeans clone
+        m _k = k toInt
+        m _init = given ifTrue { LearnData rows(init, who + " init") map { |r| r map { |v| v toFloat } } } ifFalse { init }
+        m _nInit = ni toInt
+        m _maxIter = mi toInt
+        m _tol = tol toFloat
+        m _seed = o get("seed")
+        m
+    }
+
+    isClassifier() { false }
+    k() { _k }
+
+    // each cluster's center, the mean of its training rows: k rows
+    centers() {
+        self _checkFitted("centers")
+        _centers map { |c| [] + c }
+    }
+
+    // each training row's cluster, 0 to k - 1
+    labels() {
+        self _checkFitted("labels")
+        [] + _labels
+    }
+
+    // the sum of each training row's squared distance to its center: smaller
+    // is tighter, but it always falls as k grows
+    inertia() {
+        self _checkFitted("inertia")
+        _inertia
+    }
+
+    // the iterations the kept start took, and whether it stopped because no
+    // row changed cluster or the centers moved less than tol (false: maxIter)
+    nIter() { _nIter }
+    converged() { _converged }
+
+    fit(x, y = nil) {
+        who = "LearnKMeans fit"
+        xs = (LearnData rows(x, who)) map { |r| r map { |v| v toFloat } }
+        n = xs size
+        d = (xs at(0)) size
+        (n < _k) ifTrue { raise(who + ": k is ${_k}, but there are only ${n} rows") }
+        ((_init type == "Array") && ((_init at(0)) size != d)) ifTrue {
+            raise(who + ": init's rows have ${(_init at(0)) size} values, the rows have ${d}")
+        }
+        tol = _tol * (self _meanVariance(xs, d))
+        r = LearnRandom new(_seed)
+        best = nil
+        _nInit times {
+            start = (_init type == "Array") ifTrue { _init map { |c| [] + c } } ifFalse {
+                (_init == "random") ifTrue { (r order(n) slice(0, _k)) map { |i| [] + (xs at(i)) } } ifFalse {
+                    self _plusPlus(xs, r)
+                }
+            }
+            one = self _lloyd(xs, start, tol)
+            ((best == nil) || ((one get("inertia")) < (best get("inertia")))) ifTrue { best = one }
+        }
+        _d = d
+        _centers = best get("centers")
+        _labels = best get("labels")
+        _inertia = best get("inertia")
+        _nIter = best get("nIter")
+        _converged = best get("converged")
+        self
+    }
+
+    // fit, then each row's cluster
+    fitPredict(x, y = nil) { (self fit(x, y)) labels }
+
+    // the cluster of each row's nearest center
+    predict(x) {
+        self _checkFitted("predict")
+        (self _assign(self _rowsFor(x, "predict"), _centers)) at(0)
+    }
+
+    // each row's distance to each center: a row of k distances per row
+    transform(x) {
+        self _checkFitted("transform")
+        (self _rowsFor(x, "transform")) map { |row|
+            _centers map { |c| Math sqrt(self _sqDist(row, c, _d)) }
+        }
+    }
+
+    // minus the rows' inertia (the sum of each one's squared distance to its
+    // nearest center), so that higher is better, as for every other score.
+    // y is ignored
+    score(x, y = nil) {
+        self _checkFitted("score")
+        0.0 - ((self _assign(self _rowsFor(x, "score"), _centers)) at(2))
+    }
+
+    _checkFitted(what) {
+        (_centers == nil) ifTrue { raise("LearnKMeans " + what + ": fit it first") }
+    }
+
+    _rowsFor(x, what) {
+        xs = LearnData rows(x, "LearnKMeans " + what)
+        ((xs at(0)) size != _d) ifTrue {
+            raise("LearnKMeans " + what + ": rows have ${(xs at(0)) size} values, the training rows had ${_d}")
+        }
+        xs
+    }
+
+    // ---- fitting ----
+
+    // One start of Lloyd's algorithm, as scikit-learn's _kmeans_single_lloyd:
+    // #{centers, labels, inertia, nIter, converged}
+    _lloyd(xs, centers, tol) {
+        n = xs size
+        k = centers size
+        d = (xs at(0)) size
+        old = nil
+        labels = nil
+        strict = false
+        small = false
+        i = 0
+        { i < _maxIter } whileTrue {
+            a = self _assign(xs, centers)
+            labels = a at(0)
+            dist = a at(1)
+            sums = []
+            counts = []
+            k times {
+                z = []
+                d times { z append(0.0) }
+                sums append(z)
+                counts append(0)
+            }
+            n times { |r|
+                c = labels at(r)
+                s = sums at(c)
+                row = xs at(r)
+                d times { |j| s setAt(j, (s at(j)) + (row at(j))) }
+                counts setAt(c, (counts at(c)) + 1)
+            }
+            self _relocate(xs, labels, dist, sums, counts)
+            next = []
+            k times { |c|
+                cnt = counts at(c)
+                s = sums at(c)
+                next append((cnt == 0) ifTrue { [] + (centers at(c)) } ifFalse { s map { |v| v / cnt } })
+            }
+            shift = 0.0
+            k times { |c| shift = shift + (self _sqDist(next at(c), centers at(c), d)) }
+            centers = next
+            i = i + 1
+            ((old != nil) && (labels == old)) ifTrue {
+                strict = true
+                break
+            }
+            (shift <= tol) ifTrue {
+                small = true
+                break
+            }
+            old = labels
+        }
+        // the last step moved the centers: the labels and inertia are for where they are now
+        a = self _assign(xs, centers)
+        #{centers: centers, labels: a at(0), inertia: a at(2), nIter: i, converged: strict || small}
+    }
+
+    // [each row's nearest center (the first, on a tie), its squared distance
+    // to it, the sum of those]
+    _assign(xs, centers) {
+        k = centers size
+        d = (xs at(0)) size
+        labels = []
+        dist = []
+        total = 0.0
+        xs each { |row|
+            best = 0
+            bd = nil
+            k times { |c|
+                ctr = centers at(c)
+                v = 0.0
+                d times { |j|
+                    t = (row at(j)) - (ctr at(j))
+                    v = v + t * t
+                }
+                ((bd == nil) || (v < bd)) ifTrue {
+                    bd = v
+                    best = c
+                }
+            }
+            labels append(best)
+            dist append(bd)
+            total = total + bd
+        }
+        [labels, dist, total]
+    }
+
+    // A cluster with no rows takes the row farthest from its center (the
+    // next farthest for the next empty one), as scikit-learn does
+    _relocate(xs, labels, dist, sums, counts) {
+        empty = []
+        counts size times { |c| ((counts at(c)) == 0) ifTrue { empty append(c) } }
+        (empty size == 0) ifTrue { return nil }
+        far = (LearnMetrics _orderDesc(dist)) slice(0, empty size)
+        d = (xs at(0)) size
+        empty size times { |e|
+            r = far at(e)
+            row = xs at(r)
+            from = labels at(r)
+            s = sums at(from)
+            d times { |j| s setAt(j, (s at(j)) - (row at(j))) }
+            counts setAt(from, (counts at(from)) - 1)
+            sums setAt(empty at(e), [] + row)
+            counts setAt(empty at(e), 1)
+        }
+        nil
+    }
+
+    // k-means++ starting centers, greedy as scikit-learn's: the first a row
+    // at random, then each next one the best of 2 + ln(k) rows drawn with
+    // probability in proportion to their squared distance to the nearest
+    // center so far (best: the one that leaves the smallest sum of those)
+    _plusPlus(xs, r) {
+        n = xs size
+        d = (xs at(0)) size
+        trials = 2 + (Math floor(Math log(_k))) toInt
+        first = xs at(r below(n))
+        centers = [[] + first]
+        closest = xs map { |row| self _sqDist(row, first, d) }
+        pot = closest reduce(0.0) { |a, v| a + v }
+        (_k - 1) times {
+            cum = []
+            acc = 0.0
+            closest each { |v|
+                acc = acc + v
+                cum append(acc)
+            }
+            bestPot = nil
+            bestRow = nil
+            bestDist = nil
+            trials times {
+                cand = self _searchSorted(cum, (r float) * pot)
+                row = xs at(cand)
+                dc = []
+                sum = 0.0
+                n times { |i|
+                    v = self _sqDist(xs at(i), row, d)
+                    m = closest at(i)
+                    (v < m) ifTrue { m = v }
+                    dc append(m)
+                    sum = sum + m
+                }
+                ((bestPot == nil) || (sum < bestPot)) ifTrue {
+                    bestPot = sum
+                    bestRow = row
+                    bestDist = dc
+                }
+            }
+            centers append([] + bestRow)
+            closest = bestDist
+            pot = bestPot
+        }
+        centers
+    }
+
+    // the first index whose running sum is at least v (the last, past the end)
+    _searchSorted(cum, v) {
+        lo = 0
+        hi = cum size - 1
+        { lo < hi } whileTrue {
+            mid = (lo + hi) / 2
+            ((cum at(mid)) < v) ifTrue { lo = mid + 1 } ifFalse { hi = mid }
+        }
+        lo
+    }
+
+    // the mean of the columns' (population) variances
+    _meanVariance(xs, d) {
+        total = 0.0
+        d times { |j|
+            col = xs map { |row| row at(j) }
+            m = LearnData mean(col)
+            total = total + ((col reduce(0.0) { |a, v| a + (v - m) * (v - m) }) / col size)
+        }
+        total / d
+    }
+
+    _sqDist(a, b, d) {
+        s = 0.0
+        d times { |j|
+            t = (a at(j)) - (b at(j))
+            s = s + t * t
+        }
+        s
+    }
+}

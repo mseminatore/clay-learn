@@ -1,7 +1,7 @@
 # learn
 
 Machine learning for [Clay](https://github.com/mseminatore/clay) beyond neural networks:
-k-nearest neighbours, logistic regression and baselines; scaling, filling in missing values and
+k-nearest neighbours, logistic regression, k-means clustering and baselines; scaling, filling in missing values and
 pipelines; the usual metrics; and train/test splits, cross-validation and grid search to choose
 between models. Networks from the [ann](https://github.com/mseminatore/clay-ann) brick work as
 models too, so every model is trained, tested and scored the same way. If you've used
@@ -38,10 +38,11 @@ Math round((cv get("mean")) * 100) / 100.0          // => 0.93
 - **Models:** k-nearest neighbours (classifier and regressor), logistic regression (two classes or
   more), baselines to beat, and [ann](https://github.com/mseminatore/clay-ann) networks. Each has
   `fit`, `predict` and `score`, and classifiers `predictProba`. Your own models work too.
+- **Clustering:** k-means, with k-means++ starts, and the silhouette score to choose `k`.
 - **Preparing data:** standard and min-max scaling, a k-NN imputer for missing values, and
   pipelines that chain them with a model.
 - **Metrics:** accuracy, confusion matrix, precision, recall, f1 and a report; ROC curves, ROC AUC
-  and log loss; MSE, RMSE, MAE and R².
+  and log loss; MSE, RMSE, MAE and R²; the silhouette score.
 - **Choosing a model:** train/test splits, k-fold and stratified folds, cross-validation with
   any metrics, and grid search over a model's settings.
 - **Speed:** the optional [learn-native](https://github.com/mseminatore/clay-learn-native) brick
@@ -55,6 +56,8 @@ Math round((cv get("mean")) * 100) / 100.0          // => 0.93
   search
 - [Models](docs/models.md): each model's options and methods, ann networks, writing your own
   model, and learn-native
+- [Clustering](docs/clustering.md): k-means, choosing the number of clusters with the elbow and
+  the silhouette score, and the starting centers
 - [Preparing data](docs/preparing-data.md): rows and labels, scaling, filling in missing values,
   pipelines and your own steps
 - [Metrics](docs/metrics.md): each metric, the positive class, more than two classes, ROC and

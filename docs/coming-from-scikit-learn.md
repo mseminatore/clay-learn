@@ -14,6 +14,9 @@ regression fits the same weights as scikit-learn's, and the k-NN imputer fills t
 | `KNeighborsRegressor(weights="distance")` | `Learn knnRegressor(#{weights: "distance"})` |
 | `LogisticRegression(C=0.5)` | `Learn logisticRegression(#{C: 0.5})` |
 | `LogisticRegression(class_weight="balanced")` | `Learn logisticRegression(#{classWeight: "balanced"})` |
+| `KMeans(n_clusters=3, n_init=10, random_state=1)` | `Learn kMeans(#{k: 3, nInit: 10, seed: 1})` |
+| `kmeans.cluster_centers_`, `labels_`, `inertia_`, `n_iter_` | `km centers`, `km labels`, `km inertia`, `km nIter` |
+| `kmeans.fit_predict(X)`, `kmeans.transform(X)` | `km fitPredict(x)`, `km transform(x)` |
 | `DummyClassifier(strategy="most_frequent")` | `Learn baseline` |
 | `DummyClassifier(strategy="stratified")` | `Learn baseline(#{strategy: "stratified"})` |
 | `DummyRegressor(strategy="median")` | `Learn baseline(#{strategy: "median"})` |
@@ -44,6 +47,7 @@ regression fits the same weights as scikit-learn's, and the k-NN imputer fills t
 | `classification_report(y, p)` | `Learn report(y, p)` |
 | `roc_curve(y, s)`, `roc_auc_score(y, s)` | `Learn rocCurve(y, s)`, `Learn rocAuc(y, s)` |
 | `log_loss(y, proba)` | `Learn logLoss(y, proba)` |
+| `silhouette_score(X, labels)`, `silhouette_samples(X, labels)` | `Learn silhouette(x, labels)`, `Learn silhouetteSamples(x, labels)` |
 | `mean_squared_error`, `mean_absolute_error`, `r2_score` | `Learn mse`, `Learn mae`, `Learn r2` (and `Learn rmse`) |
 
 ## Differences
@@ -66,5 +70,9 @@ regression fits the same weights as scikit-learn's, and the k-NN imputer fills t
 - **Logistic regression** has only the L2 penalty, and is fitted with Newton's method; it
   stops on the size of the next step as well as the slope, with a smaller default `tol` than
   scikit-learn's, so it stops closer to the minimum.
+- **k-means** is Lloyd's algorithm with the greedy k-means++ start, as scikit-learn's default;
+  its random numbers differ, so the same seed gives a different start. From the same starting
+  centers (`init` as an Array) it finds the same clusters. With rows exactly as far from two
+  centers, the two may break the tie differently.
 - **Neural networks** come from the [ann](https://github.com/mseminatore/clay-ann) brick, through
   `Learn annClassifier`; see [Models](models.md#ann-networks).

@@ -34,6 +34,7 @@ error that says what is wrong when the rows or labels don't fit.
 | `Learn knnRegressor(opts)` | the mean target of the `k` nearest training rows |
 | `Learn logisticRegression(opts)` | a weight per column, and a probability for each class from their weighted sum |
 | `Learn baseline(opts)` | a model that ignores the inputs: the score a real model must beat |
+| `Learn kMeans(opts)` | k-means clustering: groups the rows into `k` clusters, with no labels; see [Clustering](clustering.md) |
 | `Learn annClassifier(block, opts)` | a neural network from the [ann](https://github.com/mseminatore/clay-ann) brick |
 
 ## k-nearest neighbours

@@ -7,6 +7,7 @@
   - [More than two classes](#more-than-two-classes)
   - [Probabilities: ROC and log loss](#probabilities-roc-and-log-loss)
 - [Regression](#regression)
+- [Clustering](#clustering)
 - [Which metric?](#which-metric)
 
 Each metric takes the true values and the predictions as Arrays, the same length, from any model
@@ -160,6 +161,24 @@ Learn mae(y, p)                          // => 0.5
 Learn r2(y, p)                           // => 0.9
 Learn r2(y, [6, 6, 6, 6])                // => 0
 ```
+
+## Clustering
+
+`Learn silhouette(x, labels)` scores how well the rows fall into clusters, from the rows and
+their cluster labels: the mean over the rows of `(b - a) / max(a, b)`, where `a` is a row's mean
+distance to the other rows of its cluster and `b` its mean distance to the rows of the nearest
+other cluster. 1 is tight, well-separated clusters, 0 clusters that overlap, below 0 rows in the
+wrong ones. `Learn silhouetteSamples(x, labels)` gives each row's own. The labels can be any
+values, and there must be 2 to n − 1 clusters.
+
+```clay
+import("learn")
+x = [[0, 0], [0, 1], [1, 0], [10, 10], [10, 11], [11, 10]]
+Math round(Learn silhouette(x, [0, 0, 0, 1, 1, 1]) * 100) / 100.0   // => 0.92
+Math round(Learn silhouette(x, [0, 0, 1, 1, 1, 1]) * 100) / 100.0   // => 0.46
+```
+
+It is the usual way to [choose the number of clusters](clustering.md#choosing-k) for k-means.
 
 ## Which metric?
 

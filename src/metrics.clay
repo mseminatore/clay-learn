@@ -200,6 +200,83 @@ LearnMetrics = Object clone {
         1 - res / tot
     }
 
+    // ---- clustering ----
+
+    // The mean silhouette of the rows: how much nearer each row is to its own
+    // cluster than to the next nearest one, from -1 (in the wrong cluster)
+    // through 0 (between two) to 1 (well inside its own). For choosing k,
+    // where inertia only ever falls. Labels may be any values; it needs 2 to
+    // n - 1 clusters. Euclidean distances, O(n^2): a few thousand rows
+    silhouette(x, labels) {
+        s = self silhouetteSamples(x, labels)
+        (s reduce(0.0) { |a, v| a + v }) / s size
+    }
+
+    // Each row's silhouette, (b - a) / max(a, b): a its mean distance to the
+    // other rows of its cluster, b its mean distance to the rows of the
+    // nearest other cluster (0 for a row alone in its cluster)
+    silhouetteSamples(x, labels) {
+        who = "Learn silhouette"
+        xs = LearnData rows(x, who)
+        n = xs size
+        ys = LearnData labels(labels, n, who)
+        classes = LearnData classes(ys)
+        nc = classes size
+        ((nc < 2) || (nc > n - 1)) ifTrue {
+            raise(who + ": needs 2 to ${n - 1} clusters (one fewer than the rows), not ${nc}")
+        }
+        index = LearnData classIndex(classes)
+        c = ys map { |v| index get(LearnData key(v)) }
+        counts = []
+        nc times { counts append(0) }
+        c each { |k| counts setAt(k, (counts at(k)) + 1) }
+        // sums at(i) at(k): the sum of row i's distances to the rows of cluster k
+        sums = []
+        n times {
+            z = []
+            nc times { z append(0.0) }
+            sums append(z)
+        }
+        d = (xs at(0)) size
+        n times { |i|
+            ri = xs at(i)
+            si = sums at(i)
+            ci = c at(i)
+            j = i + 1
+            { j < n } whileTrue {
+                rj = xs at(j)
+                t = 0.0
+                d times { |q|
+                    v = (ri at(q)) - (rj at(q))
+                    t = t + v * v
+                }
+                dist = Math sqrt(t)
+                cj = c at(j)
+                si setAt(cj, (si at(cj)) + dist)
+                sj = sums at(j)
+                sj setAt(ci, (sj at(ci)) + dist)
+                j = j + 1
+            }
+        }
+        (0..(n - 1)) map { |i|
+            ci = c at(i)
+            own = counts at(ci)
+            (own == 1) ifTrue { 0.0 } ifFalse {
+                si = sums at(i)
+                a = (si at(ci)) / (own - 1)
+                b = nil
+                nc times { |k|
+                    (k != ci) ifTrue {
+                        m = (si at(k)) / (counts at(k))
+                        ((b == nil) || (m < b)) ifTrue { b = m }
+                    }
+                }
+                top = Math max(a, b)
+                (top == 0) ifTrue { 0.0 } ifFalse { (b - a) / top }
+            }
+        }
+    }
+
     // ---- helpers ----
 
     _pair(y, p, who) {
