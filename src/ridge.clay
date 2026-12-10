@@ -1,0 +1,228 @@
+// LearnLinear: least-squares linear regression (Learn linearRegression) and
+// ridge regression (Learn ridge), which predict a number as a weighted sum of
+// the columns plus an intercept.
+//
+//   m = Learn ridge(#{alpha: 1.0}) fit(xTrain, yTrain)
+//   m predict(xTest)        // each row's weighted sum
+//   m coef                  // the weight of each column
+//   m score(xTest, yTest)   // R²
+//
+// linearRegression finds the weights that make the squared errors smallest,
+// as scikit-learn's LinearRegression does; ridge adds alpha times the sum of
+// the squared weights, as Ridge does, which holds the weights closer to 0:
+// steadier when columns are correlated or the rows few. The intercept is not
+// penalized.
+//
+// Options:
+//   alpha         the penalty (ridge: 1.0; linearRegression has none)
+//   fitIntercept  fit an intercept (true), or make the sum go through 0
+//
+// The fit is a QR factorization (Householder) of the columns centered and
+// standardized inside fit, with ridge's penalty as extra rows: accurate in
+// 32-bit floats, where the textbook normal equations lose half the digits.
+// When some columns are combinations of others (to within 1e-4 of their
+// size), the best weights aren't unique; as scikit-learn does, it gives the
+// smallest ones (the least sum of squares) of all that fit best.
+
+LearnLinear = Object clone {
+    _who = "Learn linearRegression"
+    _alpha = 0.0
+    _intercept = true
+    _coef = nil
+    _b = 0.0
+    _rank = 0
+
+    _make(ridge, opts) {
+        who = ridge ifTrue { "Learn ridge" } ifFalse { "Learn linearRegression" }
+        allowed = ridge ifTrue { ["alpha", "fitIntercept"] } ifFalse { ["fitIntercept"] }
+        o = LearnData options(opts, allowed, who)
+        a = ridge ifTrue { o get("alpha") ?? 1.0 } ifFalse { 0.0 }
+        ((a type != "Number") || (a < 0)) ifTrue { raise(who + ": alpha must be a number of at least 0, not " + a toString) }
+        fi = o get("fitIntercept") ?? true
+        ((fi != true) && (fi != false)) ifTrue { raise(who + ": fitIntercept must be true or false, not " + fi toString) }
+        m = LearnLinear clone
+        m _who = who
+        m _alpha = a toFloat
+        m _intercept = fi
+        m
+    }
+
+    isClassifier() { false }
+
+    // the weight of each column
+    coef() {
+        self _checkFitted("coef")
+        [] + _coef
+    }
+
+    // the intercept: the prediction for a row of 0s (0 without fitIntercept)
+    intercept() {
+        self _checkFitted("intercept")
+        _b
+    }
+
+    // how many columns the fit could use: fewer than the columns when some
+    // are constant or combinations of others (they get weight 0)
+    rank() {
+        self _checkFitted("rank")
+        _rank
+    }
+
+    fit(x, y) {
+        who = _who + " fit"
+        xs = (LearnData rows(x, who)) map { |r| r map { |v| v toFloat } }
+        ys = (LearnData numbers(y, xs size, who)) map { |v| v toFloat }
+        n = xs size
+        d = (xs at(0)) size
+        // centered (with an intercept) and scaled columns, as columns
+        mu = []
+        sd = []
+        cols = []
+        d times { |j|
+            col = xs map { |r| r at(j) }
+            m = _intercept ifTrue { LearnData mean(col) } ifFalse { 0.0 }
+            c = col map { |v| v - m }
+            s = Math sqrt((c reduce(0.0) { |a, v| a + v * v }) / n)
+            mu append(m)
+            sd append(s)
+            cols append((s == 0) ifTrue { nil } ifFalse { c map { |v| v / s } })
+        }
+        ym = _intercept ifTrue { LearnData mean(ys) } ifFalse { 0.0 }
+        b = ys map { |v| v - ym }
+        // ridge: a row per column, its weight times sqrt(alpha) / sd
+        kept = (0..(d - 1)) filter { |j| (cols at(j)) != nil }
+        (_alpha > 0) ifTrue {
+            root = Math sqrt(_alpha)
+            kept each { |j|
+                kept each { |q| (cols at(q)) append((q == j) ifTrue { root / (sd at(j)) } ifFalse { 0.0 }) }
+                b append(0.0)
+            }
+        }
+        sol = self _solve(kept map { |j| cols at(j) }, b)
+        // back in the columns' own units (a weight on a standardized column
+        // is the weight times sd)
+        unscale = { |v| (0..(kept size - 1)) map { |q| (v at(q)) / (sd at(kept at(q))) } }
+        w = unscale value(sol at(0))
+        nulls = (sol at(1)) map { |v| unscale value(v) }
+        _rank = kept size - nulls size
+        (nulls size > 0) ifTrue { w = self _smallest(w, nulls) }
+        _coef = []
+        d times { _coef append(0.0) }
+        kept size times { |q| _coef setAt(kept at(q), w at(q)) }
+        bias = ym
+        d times { |j| bias = bias - (_coef at(j)) * (mu at(j)) }
+        _b = bias
+        self
+    }
+
+    predict(x) {
+        self _checkFitted("predict")
+        xs = LearnData rows(x, _who + " predict")
+        ((xs at(0)) size != _coef size) ifTrue {
+            raise(_who + " predict: rows have ${(xs at(0)) size} values, the training rows had ${_coef size}")
+        }
+        xs map { |r|
+            s = _b
+            _coef size times { |j| s = s + (_coef at(j)) * (r at(j)) }
+            s
+        }
+    }
+
+    // R²
+    score(x, y) { LearnMetrics r2(y, self predict(x)) }
+
+    _checkFitted(what) {
+        (_coef == nil) ifTrue { raise(_who + " " + what + ": fit it first") }
+    }
+
+    // w minus its part in the span of nulls (directions the predictions don't
+    // depend on): the smallest of the weights that predict the same
+    _smallest(w, nulls) {
+        dot = { |a, b|
+            s = 0.0
+            a size times { |i| s = s + (a at(i)) * (b at(i)) }
+            s
+        }
+        gram = nulls map { |a| nulls map { |b| dot value(a, b) } }
+        c = LearnLogistic _solve(gram, nulls map { |a| dot value(a, w) })
+        (c == nil) ifTrue { return w }
+        out = [] + w
+        nulls size times { |p|
+            v = nulls at(p)
+            out size times { |i| out setAt(i, (out at(i)) - (c at(p)) * (v at(i))) }
+        }
+        out
+    }
+
+    // The least-squares solution of A w = b, A given as columns (all the same
+    // length), and the directions the fit can't tell apart: [w, nulls].
+    // Householder QR, column by column, skipping a column whose part not in
+    // the earlier ones' span is under 1e-4 of its length: its weight is 0 in
+    // w, and nulls has a vector for it, 1 for it and minus its combination
+    // of the earlier columns. Changes cols and b.
+    _solve(cols, b) {
+        m = b size
+        k = cols size
+        lens = cols map { |c| Math sqrt(c reduce(0.0) { |a, v| a + v * v }) }
+        used = []         // the columns that got a reflection, in order
+        r = 0             // the next row
+        k times { |j|
+            c = cols at(j)
+            norm = 0.0
+            (r..(m - 1)) each { |i| norm = norm + (c at(i)) * (c at(i)) }
+            norm = Math sqrt(norm)
+            ((r < m) && (norm > 0.0001 * (lens at(j)))) ifTrue {
+                // v = c[r..] + sign(c[r]) |c[r..]| e1; then c[r..] = -sign(c[r]) |c[r..]| e1
+                top = (c at(r) < 0) ifTrue { 0.0 - norm } ifFalse { norm }
+                v = (r..(m - 1)) map { |i| c at(i) }
+                v setAt(0, (v at(0)) + top)
+                vv = v reduce(0.0) { |a, t| a + t * t }
+                // apply I - 2 v v' / v'v to the later columns and to b
+                apply = { |col|
+                    s = 0.0
+                    v size times { |i| s = s + (v at(i)) * (col at(r + i)) }
+                    f = 2 * s / vv
+                    v size times { |i| col setAt(r + i, (col at(r + i)) - f * (v at(i))) }
+                }
+                ((j + 1)..(k - 1)) each { |q| apply value(cols at(q)) }
+                apply value(b)
+                c setAt(r, 0.0 - top)
+                used append([j, r])
+                r = r + 1
+            }
+        }
+        w = self _back(cols, used, b, k)
+        isUsed = (0..(k - 1)) map { |j| false }
+        used each { |u| isUsed setAt(u at(0), true) }
+        nulls = []
+        k times { |j|
+            (isUsed at(j)) ifFalse {
+                // column j as a combination of the earlier used ones, from its
+                // part in their rows of R
+                z = self _back(cols, used filter { |u| (u at(0)) < j }, cols at(j), k)
+                nulls append((0..(k - 1)) map { |q| (q == j) ifTrue { 1.0 } ifFalse { 0.0 - (z at(q)) } })
+            }
+        }
+        [w, nulls]
+    }
+
+    // Back-substitution: R w = rhs's rows of used, with R's entries in cols
+    // (used: [column, row] pairs, in order); a column not in used gets 0
+    _back(cols, used, rhs, k) {
+        w = []
+        k times { w append(0.0) }
+        i = used size - 1
+        { i >= 0 } whileTrue {
+            j = (used at(i)) at(0)
+            row = (used at(i)) at(1)
+            s = rhs at(row)
+            ((i + 1)..(used size - 1)) each { |p|
+                q = (used at(p)) at(0)
+                s = s - ((cols at(q)) at(row)) * (w at(q))
+            }
+            w setAt(j, s / ((cols at(j)) at(row)))
+            i = i - 1
+        }
+        w
+    }
+}

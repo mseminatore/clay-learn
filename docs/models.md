@@ -4,6 +4,7 @@
 
 - [What every model has](#what-every-model-has)
 - [k-nearest neighbours](#k-nearest-neighbours)
+- [Linear and ridge regression](#linear-and-ridge-regression)
 - [Logistic regression](#logistic-regression)
 - [Baselines](#baselines)
 - [ann networks](#ann-networks)
@@ -32,6 +33,7 @@ error that says what is wrong when the rows or labels don't fit.
 |---|---|
 | `Learn knnClassifier(opts)` | the most common label among the `k` nearest training rows |
 | `Learn knnRegressor(opts)` | the mean target of the `k` nearest training rows |
+| `Learn linearRegression(opts)`, `Learn ridge(opts)` | a number from a weighted sum of the columns |
 | `Learn logisticRegression(opts)` | a weight per column, and a probability for each class from their weighted sum |
 | `Learn baseline(opts)` | a model that ignores the inputs: the score a real model must beat |
 | `Learn kMeans(opts)` | k-means clustering: groups the rows into `k` clusters, with no labels; see [Clustering](clustering.md) |
@@ -89,6 +91,72 @@ units. Scale the columns first, with a scaler in a [pipeline](preparing-data.md#
 Each prediction compares the row with every training row, so in Clay k-NN suits up to some
 thousands of training rows; [learn-native](#faster-with-learn-native) makes it about 20 times
 faster.
+
+## Linear and ridge regression
+
+Linear regression predicts a number as a weighted sum of the columns plus an intercept, with the
+weights that make the squared errors on the training rows as small as they can be. Here are ten
+flats, with their floor area in m², rooms and age in years, and their prices in thousands:
+
+```clay
+import("learn")
+x = [[50, 2, 30], [70, 3, 15], [65, 3, 40], [90, 4, 5], [120, 5, 20], [45, 1, 50], [80, 3, 10],
+     [100, 4, 35], [60, 2, 8], [110, 4, 25]]
+y = [150, 230, 190, 320, 380, 120, 270, 300, 210, 350]
+round2 = { |v| Math round(v * 100) / 100.0 }
+
+lr = Learn linearRegression fit(x, y)
+(lr coef) map { |w| round2(w) }          // => [3.15, -0.99, -1.22]
+round2(lr intercept)                     // => 35.37
+(lr predict([[75, 3, 20]])) map { |p| round2(p) }   // => [244.13]
+Math round((lr score(x, y)) * 1000) / 1000.0   // => 0.996
+```
+
+Each m² adds about 3.15 and each year takes off about 1.22, and the sum fits these prices
+closely: `score` is R², 0.996. The rooms' weight is negative, yet
+more rooms don't make a flat cheaper: rooms go with floor area, and once the area is counted, an
+extra room in the same area counts for little either way. With columns that go together, the
+weights split what they share in ways that ten rows can't pin down.
+
+Ridge regression adds a penalty, `alpha` times the sum of the squared weights, which holds the
+weights closer to 0: they come out steadier when columns go together or the rows are few, at the
+cost of fitting the training rows a little less closely.
+
+```clay continue
+(Learn ridge(#{alpha: 100}) fit(x, y) coef) map { |w| round2(w) }   // => [3.05, 0.13, -1.18]
+```
+
+(Here on the columns as they are, to compare with the weights above.) The rooms' weight is now
+small and positive, and the others hardly move.
+
+| Option | |
+|---|---|
+| `alpha` | `ridge` only: the penalty (1.0). 0 is plain least squares; larger values hold the weights closer to 0 |
+| `fitIntercept` | fit an intercept (`true`, the default), or make every prediction a weighted sum alone, through 0 |
+
+| Method | Gives |
+|---|---|
+| `coef` | the weights, one per column |
+| `intercept` | the prediction for a row of 0s |
+| `rank` | how many columns the fit could tell apart: fewer than the columns when some are constant or combinations of others |
+
+They fit what scikit-learn's `LinearRegression` and `Ridge` fit, with the intercept not
+penalized. When columns are exact combinations of others (a total next to its parts), many
+weights predict equally well; as scikit-learn does, the fit gives the smallest of them, and a
+constant column gets 0:
+
+```clay continue
+both = Learn linearRegression fit(x map { |r| r + [(r at(1)) * 10] }, y)
+both rank                                // => 3
+(both coef) map { |w| round2(w) }        // => [3.15, -0.01, -1.22, -0.1]
+```
+
+The ridge penalty treats every weight the same, which is only fair when the columns are on the
+same scale, so scale them first in a [pipeline](preparing-data.md#pipelines), and choose `alpha`
+with a [grid search](model-selection.md#grid-search). (Plain linear regression doesn't need
+scaling: its predictions are the same either way.) Fitting works on the columns standardized,
+with a QR factorization, which keeps the digits that 32-bit floats can hold: about 30 ms for 442
+rows of 10 columns.
 
 ## Logistic regression
 

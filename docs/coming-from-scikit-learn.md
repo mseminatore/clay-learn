@@ -4,14 +4,16 @@
 
 learn follows scikit-learn's design: models with `fit`, `predict` and `predictProba`, transforms
 with `fit` and `transform`, pipelines, and the same metrics, cross-validation and grid search.
-Names are Clay's camelCase, options go in a Dict, and everything is made by `Learn`. Logistic
-regression fits the same weights as scikit-learn's, and the k-NN imputer fills the same values as
+Names are Clay's camelCase, options go in a Dict, and everything is made by `Learn`. Linear,
+ridge and logistic regression fit the same weights as scikit-learn's, and the k-NN imputer fills the same values as
 `KNNImputer` does on standardized columns.
 
 | scikit-learn | learn |
 |---|---|
 | `KNeighborsClassifier(n_neighbors=5)` | `Learn knnClassifier(#{k: 5})` |
 | `KNeighborsRegressor(weights="distance")` | `Learn knnRegressor(#{weights: "distance"})` |
+| `LinearRegression()`, `Ridge(alpha=0.5)` | `Learn linearRegression`, `Learn ridge(#{alpha: 0.5})` |
+| `model.rank_` | `model rank` |
 | `LogisticRegression(C=0.5)` | `Learn logisticRegression(#{C: 0.5})` |
 | `LogisticRegression(class_weight="balanced")` | `Learn logisticRegression(#{classWeight: "balanced"})` |
 | `KMeans(n_clusters=3, n_init=10, random_state=1)` | `Learn kMeans(#{k: 3, nInit: 10, seed: 1})` |
@@ -67,6 +69,7 @@ regression fits the same weights as scikit-learn's, and the k-NN imputer fills t
   significant digits, not sixteen.
 - **The k-NN imputer standardizes the columns** before measuring distances (and fills in the
   original units), so no column outweighs the rest; `KNNImputer` uses the columns as given.
+- **Linear and ridge regression** take one target column, not several, and no sample weights.
 - **Logistic regression** has only the L2 penalty, and is fitted with Newton's method; it
   stops on the size of the next step as well as the slope, with a smaller default `tol` than
   scikit-learn's, so it stops closer to the minimum.

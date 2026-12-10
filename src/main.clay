@@ -1,5 +1,5 @@
 // learn -- machine learning for Clay beyond neural networks: k-nearest
-// neighbours, logistic regression, k-means clustering, baselines, scaling and
+// neighbours, linear, ridge and logistic regression, k-means clustering, baselines, scaling and
 // imputing, metrics, splits, cross-validation and grid search, and an adapter
 // that brings ann's networks into all of it.
 //
@@ -18,6 +18,7 @@ import("data.clay")
 import("random.clay")
 import("neighbors.clay")
 import("linear.clay")
+import("ridge.clay")
 import("cluster.clay")
 import("prep.clay")
 import("metrics.clay")
@@ -29,6 +30,8 @@ Learn = Object clone {
     knnClassifier(opts = nil) { LearnKnn _make(true, opts) }
     knnRegressor(opts = nil) { LearnKnn _make(false, opts) }
     logisticRegression(opts = nil) { LearnLogistic _make(opts) }
+    linearRegression(opts = nil) { LearnLinear _make(false, opts) }
+    ridge(opts = nil) { LearnLinear _make(true, opts) }
     kMeans(opts = nil) { LearnKMeans _make(opts) }
     baseline(opts = nil) { LearnBaseline _make(opts) }
     annClassifier(build, opts = nil) { LearnAnn _make(build, opts) }

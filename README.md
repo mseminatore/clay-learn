@@ -1,7 +1,7 @@
 # learn
 
 Machine learning for [Clay](https://github.com/mseminatore/clay) beyond neural networks:
-k-nearest neighbours, logistic regression, k-means clustering and baselines; scaling, filling in missing values and
+k-nearest neighbours, linear, ridge and logistic regression, k-means clustering and baselines; scaling, filling in missing values and
 pipelines; the usual metrics; and train/test splits, cross-validation and grid search to choose
 between models. Networks from the [ann](https://github.com/mseminatore/clay-ann) brick work as
 models too, so every model is trained, tested and scored the same way. If you've used
@@ -35,8 +35,8 @@ Math round((cv get("mean")) * 100) / 100.0          // => 0.93
 
 ## What's in it
 
-- **Models:** k-nearest neighbours (classifier and regressor), logistic regression (two classes or
-  more), baselines to beat, and [ann](https://github.com/mseminatore/clay-ann) networks. Each has
+- **Models:** k-nearest neighbours (classifier and regressor), linear and ridge regression,
+  logistic regression (two classes or more), baselines to beat, and [ann](https://github.com/mseminatore/clay-ann) networks. Each has
   `fit`, `predict` and `score`, and classifiers `predictProba`. Your own models work too.
 - **Clustering:** k-means, with k-means++ starts, and the silhouette score to choose `k`.
 - **Preparing data:** standard and min-max scaling, a k-NN imputer for missing values, and

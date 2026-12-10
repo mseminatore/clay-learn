@@ -266,6 +266,53 @@ Test describe("kMeans") {
     }
 }
 
+// flats: floor area, rooms and age, and price; scikit-learn gives the values
+hx = [[50, 2, 30], [70, 3, 15], [65, 3, 40], [90, 4, 5], [120, 5, 20], [45, 1, 50], [80, 3, 10],
+      [100, 4, 35], [60, 2, 8], [110, 4, 25]]
+hy = [150, 230, 190, 320, 380, 120, 270, 300, 210, 350]
+
+Test describe("linearRegression and ridge") {
+    Test it("fit the least-squares weights, as scikit-learn's LinearRegression") {
+        m = Learn linearRegression fit(hx, hy)
+        Test assertTrue(near(m coef, [3.1481, -0.9938, -1.2178]))
+        Test assertTrue(near(m intercept, 35.366))
+        Test assertTrue(near(m predict([[75, 3, 20]]), [244.1347]))
+        Test assertTrue(near(m score(hx, hy), 0.99643))
+        Test assertEqual([m rank, m isClassifier], [3, false])
+    }
+    Test it("shrink the weights with ridge's alpha, as Ridge") {
+        Test assertTrue(near((Learn ridge fit(hx, hy)) coef, [3.1247, -0.469, -1.2142]))
+        m = Learn ridge(#{alpha: 100}) fit(hx, hy)
+        Test assertTrue(near(m coef, [3.0531, 0.1273, -1.1757]))
+        Test assertTrue(near(m intercept, 38.3956))
+        Test assertTrue(near((Learn ridge(#{alpha: 0}) fit(hx, hy)) coef, [3.1481, -0.9938, -1.2178]))
+    }
+    Test it("go through 0 without fitIntercept") {
+        m = Learn linearRegression(#{fitIntercept: false}) fit(hx, hy)
+        Test assertTrue(near(m coef, [3.5881, -4.0642, -0.8676]))
+        Test assertEqual(m intercept, 0)
+    }
+    Test it("give the smallest weights when a column repeats others, and 0 to a constant one") {
+        m = Learn linearRegression fit(hx map { |r| r + [(r at(1)) * 10, 7] }, hy)
+        Test assertTrue(near(m coef, [3.1481, -0.0098, -1.2178, -0.0984, 0]))
+        Test assertTrue(near(m intercept, 35.366))
+        Test assertEqual(m rank, 3)
+    }
+    Test it("work in pipelines and grid searches") {
+        gs = Learn gridSearch({ |p| Learn pipeline([Learn standardScaler, Learn ridge(p)]) }, #{alpha: [0.1, 10, 1000]}, hx, hy, #{k: 5, seed: 1})
+        Test assertEqual((gs get("best")) get("alpha"), 0.1)
+        Test assertTrue(gs get("bestScore") > 0.8)
+    }
+    Test it("explain misuse") {
+        Test assertRaises({ Learn ridge(#{alpha: -1}) })
+        Test assertRaises({ Learn linearRegression(#{alpha: 1}) })
+        Test assertRaises({ Learn ridge(#{fitIntercept: "yes"}) })
+        Test assertRaises({ Learn ridge predict(hx) })
+        Test assertRaises({ Learn ridge fit(hx, ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]) })
+        Test assertRaises({ (Learn ridge fit(hx, hy)) predict([[1, 2]]) })
+    }
+}
+
 Test describe("baseline") {
     Test it("predicts the most frequent label, with the training shares") {
         b = Learn baseline fit(xs, ys)
