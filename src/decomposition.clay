@@ -1,0 +1,264 @@
+// LearnPCA: principal component analysis (Learn pca), which finds the
+// directions in which the rows spread out most, and gives each row's
+// coordinates along them: fewer columns that keep most of the spread.
+//
+//   pca = Learn pca(#{nComponents: 2}) fit(x)
+//   pca transform(x)                 // each row's 2 coordinates
+//   pca explainedVarianceRatio       // the share of the spread each one keeps
+//   pca components                   // the directions, a row of weights over the columns each
+//
+// As scikit-learn's PCA: the rows are centered (not scaled: scale them first
+// if their units differ), and the components are the right singular vectors
+// of the centered rows, largest first, each signed so that its largest entry
+// (by size; the first, on a tie) is positive. explainedVariance is each
+// singular value squared over n - 1.
+//
+// Options:
+//   nComponents  how many components to keep: a whole number up to the
+//                smaller of the rows and columns (the default, all of them),
+//                or a fraction between 0 and 1: the fewest whose explained
+//                variance ratios add up to more than it
+//   whiten       scale each component's coordinates to variance 1 (false)
+//
+// The SVD is a QR factorization of the centered rows (Householder), then
+// one-sided Jacobi rotations on R: accurate in 32-bit floats, where the
+// covariance matrix's eigenvectors would lose the smaller components.
+
+LearnPCA = Object clone {
+    _n = nil              // nComponents as given
+    _whiten = false
+    _mean = nil
+    _components = nil     // nComponents rows of d
+    _sv = nil             // their singular values
+    _var = nil            // their explained variances
+    _ratio = nil
+    _rows = 0
+
+    _make(opts) {
+        who = "Learn pca"
+        o = LearnData options(opts, ["nComponents", "whiten"], who)
+        nc = o get("nComponents")
+        ok = (nc == nil) || ((nc type == "Number") && (((nc == nc toInt) && (nc >= 1)) || ((nc > 0) && (nc < 1))))
+        ok ifFalse { raise(who + ": nComponents must be a whole number of at least 1 or a fraction between 0 and 1, not " + nc toString) }
+        wh = o get("whiten") ?? false
+        ((wh != true) && (wh != false)) ifTrue { raise(who + ": whiten must be true or false, not " + wh toString) }
+        p = LearnPCA clone
+        p _n = nc
+        p _whiten = wh
+        p
+    }
+
+    isClassifier() { false }
+
+    // the directions: a row of d weights for each component, largest spread first
+    components() {
+        self _checkFitted("components")
+        _components map { |c| [] + c }
+    }
+    nComponents() {
+        self _checkFitted("nComponents")
+        _components size
+    }
+    // each component's variance: its singular value squared over n - 1
+    explainedVariance() {
+        self _checkFitted("explainedVariance")
+        [] + _var
+    }
+    // each component's share of the total variance of the columns
+    explainedVarianceRatio() {
+        self _checkFitted("explainedVarianceRatio")
+        [] + _ratio
+    }
+    singularValues() {
+        self _checkFitted("singularValues")
+        [] + _sv
+    }
+    // the columns' means, which transform subtracts
+    mean() {
+        self _checkFitted("mean")
+        [] + _mean
+    }
+
+    fit(x, y = nil) {
+        who = "LearnPCA fit"
+        xs = (LearnData rows(x, who)) map { |r| r map { |v| v toFloat } }
+        n = xs size
+        d = (xs at(0)) size
+        (n < 2) ifTrue { raise(who + ": needs at least 2 rows") }
+        most = Math min(n, d)
+        ((_n != nil) && (_n >= 1) && (_n > most)) ifTrue {
+            raise(who + ": nComponents is ${_n}, but there are only ${most} (the smaller of ${n} rows and ${d} columns)")
+        }
+        _mean = (0..(d - 1)) map { |j| LearnData mean(xs map { |r| r at(j) }) }
+        cols = (0..(d - 1)) map { |j|
+            m = _mean at(j)
+            xs map { |r| (r at(j)) - m }
+        }
+        svd = self _svd(cols, n, d)
+        sv = svd at(0)
+        vecs = svd at(1)
+        vars = sv map { |s| s * s / (n - 1) }
+        total = vars reduce(0.0) { |a, v| a + v }
+        ratios = vars map { |v| (total == 0) ifTrue { 0.0 } ifFalse { v / total } }
+        k = most
+        (_n != nil) ifTrue {
+            (_n >= 1) ifTrue { k = _n toInt } ifFalse {
+                // the fewest whose ratios add up to more than _n
+                acc = 0.0
+                k = 0
+                { (k < most) && (acc <= _n) } whileTrue {
+                    acc = acc + ratios at(k)
+                    k = k + 1
+                }
+            }
+        }
+        _components = vecs slice(0, k)
+        _sv = sv slice(0, k)
+        _var = vars slice(0, k)
+        _ratio = ratios slice(0, k)
+        _rows = n
+        self
+    }
+
+    // each row's coordinates along the components (divided by each one's
+    // standard deviation, with whiten)
+    transform(x) {
+        self _checkFitted("transform")
+        d = _mean size
+        xs = LearnData rows(x, "LearnPCA transform")
+        ((xs at(0)) size != d) ifTrue { raise("LearnPCA transform: rows have ${(xs at(0)) size} values, the training rows had ${d}") }
+        xs map { |r|
+            c = (0..(d - 1)) map { |j| (r at(j)) toFloat - (_mean at(j)) }
+            (0..(_components size - 1)) map { |q|
+                comp = _components at(q)
+                s = 0.0
+                d times { |j| s = s + (c at(j)) * (comp at(j)) }
+                (_whiten && ((_var at(q)) > 0)) ifTrue { s / Math sqrt(_var at(q)) } ifFalse { s }
+            }
+        }
+    }
+
+    fitTransform(x, y = nil) { (self fit(x, y)) transform(x) }
+
+    // rows back from coordinates: the mean plus each coordinate times its
+    // component (exactly the rows again only with every component kept)
+    inverseTransform(z) {
+        self _checkFitted("inverseTransform")
+        k = _components size
+        zs = LearnData rows(z, "LearnPCA inverseTransform")
+        ((zs at(0)) size != k) ifTrue { raise("LearnPCA inverseTransform: rows have ${(zs at(0)) size} values, there are ${k} components") }
+        d = _mean size
+        zs map { |r|
+            (0..(d - 1)) map { |j|
+                s = _mean at(j)
+                k times { |q|
+                    t = (r at(q)) toFloat
+                    _whiten ifTrue { t = t * Math sqrt(_var at(q)) }
+                    s = s + t * ((_components at(q)) at(j))
+                }
+                s
+            }
+        }
+    }
+
+    _checkFitted(what) {
+        (_components == nil) ifTrue { raise("LearnPCA " + what + ": fit it first") }
+    }
+
+    // [singular values, right singular vectors] of the matrix with columns
+    // cols (n rows, d columns), largest first, the smaller of n and d of
+    // them; each vector signed so that its largest entry is positive
+    _svd(cols, n, d) {
+        // R from a Householder QR: its singular values and right vectors are A's
+        m = Math min(n, d)
+        r = 0
+        d times { |j|
+            (r < m) ifTrue {
+                c = cols at(j)
+                norm = 0.0
+                (r..(n - 1)) each { |i| norm = norm + (c at(i)) * (c at(i)) }
+                norm = Math sqrt(norm)
+                (norm > 0) ifTrue {
+                    top = (c at(r) < 0) ifTrue { 0.0 - norm } ifFalse { norm }
+                    v = (r..(n - 1)) map { |i| c at(i) }
+                    v setAt(0, (v at(0)) + top)
+                    vv = v reduce(0.0) { |a, t| a + t * t }
+                    ((j + 1)..(d - 1)) each { |q|
+                        col = cols at(q)
+                        s = 0.0
+                        v size times { |i| s = s + (v at(i)) * (col at(r + i)) }
+                        f = 2 * s / vv
+                        v size times { |i| col setAt(r + i, (col at(r + i)) - f * (v at(i))) }
+                    }
+                    c setAt(r, 0.0 - top)
+                    ((r + 1)..(n - 1)) each { |i| c setAt(i, 0.0) }
+                }
+                r = r + 1
+            }
+        }
+        // R's columns: the first m entries of each column (below them is 0)
+        a = cols map { |c| c slice(0, m) }
+        vm = (0..(d - 1)) map { |i| (0..(d - 1)) map { |j| (i == j) ifTrue { 1.0 } ifFalse { 0.0 } } }   // columns of V
+        // one-sided Jacobi: rotate pairs of columns until all are orthogonal
+        sweep = 0
+        rotated = true
+        { rotated && (sweep < 60) } whileTrue {
+            rotated = false
+            p = 0
+            { p < d - 1 } whileTrue {
+                q = p + 1
+                { q < d } whileTrue {
+                    ap = a at(p)
+                    aq = a at(q)
+                    al = 0.0
+                    be = 0.0
+                    ga = 0.0
+                    m times { |i|
+                        x1 = ap at(i)
+                        x2 = aq at(i)
+                        al = al + x1 * x1
+                        be = be + x2 * x2
+                        ga = ga + x1 * x2
+                    }
+                    ((ga != 0) && (ga abs > 0.0000001 * Math sqrt(al * be))) ifTrue {
+                        rotated = true
+                        zeta = (be - al) / (2 * ga)
+                        t = 1 / (zeta abs + Math sqrt(1 + zeta * zeta))
+                        (zeta < 0) ifTrue { t = 0.0 - t }
+                        cs = 1 / Math sqrt(1 + t * t)
+                        sn = cs * t
+                        m times { |i|
+                            x1 = ap at(i)
+                            x2 = aq at(i)
+                            ap setAt(i, cs * x1 - sn * x2)
+                            aq setAt(i, sn * x1 + cs * x2)
+                        }
+                        vp = vm at(p)
+                        vq = vm at(q)
+                        d times { |i|
+                            x1 = vp at(i)
+                            x2 = vq at(i)
+                            vp setAt(i, cs * x1 - sn * x2)
+                            vq setAt(i, sn * x1 + cs * x2)
+                        }
+                    }
+                    q = q + 1
+                }
+                p = p + 1
+            }
+            sweep = sweep + 1
+        }
+        sv = a map { |c| Math sqrt(c reduce(0.0) { |s, v| s + v * v }) }
+        // largest first (stable: on equal values, the earlier column first)
+        order = LearnMetrics _orderDesc(sv)
+        order = order slice(0, m)
+        vecs = order map { |j|
+            v = [] + (vm at(j))
+            big = 0
+            d times { |i| (((v at(i)) abs) > ((v at(big)) abs)) ifTrue { big = i } }
+            ((v at(big)) < 0) ifTrue { v = v map { |e| 0.0 - e } }
+            v
+        }
+        [order map { |j| sv at(j) }, vecs]
+    }
+}

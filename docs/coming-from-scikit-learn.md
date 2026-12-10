@@ -24,6 +24,8 @@ ridge and logistic regression fit the same weights as scikit-learn's, and the k-
 | `DummyRegressor(strategy="median")` | `Learn baseline(#{strategy: "median"})` |
 | `StandardScaler()`, `MinMaxScaler()` | `Learn standardScaler`, `Learn minMaxScaler` |
 | `KNNImputer(n_neighbors=5)` | `Learn knnImputer(#{k: 5})` |
+| `PCA(n_components=0.95, whiten=True)` | `Learn pca(#{nComponents: 0.95, whiten: true})` |
+| `pca.components_`, `explained_variance_ratio_` | `pca components`, `pca explainedVarianceRatio` |
 | `make_pipeline(StandardScaler(), model)` | `Learn pipeline([Learn standardScaler, model])` |
 | `model.fit(X, y)` | `model fit(x, y)` |
 | `model.predict(X)` | `model predict(x)` |

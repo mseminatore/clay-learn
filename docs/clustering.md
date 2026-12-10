@@ -80,6 +80,9 @@ also check how well known classes separate. It measures every distance between t
 a second for 768 rows in Clay, or a fiftieth of that with
 [learn-native](models.md#faster-with-learn-native).
 
+With more than two columns, [PCA](preparing-data.md#fewer-columns-pca) brings the rows down to
+two coordinates to plot them, colored by cluster.
+
 A grid search over `k` doesn't help here: a k-means model's `score` is minus its inertia, as in
 scikit-learn, and that always prefers more clusters.
 

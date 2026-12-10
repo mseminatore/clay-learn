@@ -5,6 +5,7 @@
 - [Rows and labels](#rows-and-labels)
 - [Scaling](#scaling)
 - [Filling in missing values](#filling-in-missing-values)
+- [Fewer columns: PCA](#fewer-columns-pca)
 - [Pipelines](#pipelines)
 - [Your own step](#your-own-step)
 
@@ -118,6 +119,66 @@ filled = imp transform(df)
 
 Simpler fills (each column's mean, median or most common value, or a constant) are in the
 dataframe brick as `DataFrame fillNil`, or are a few lines as [your own step](#your-own-step).
+
+## Fewer columns: PCA
+
+When columns go together, a few combinations of them can carry nearly everything the rows say.
+Principal component analysis (`Learn pca`) finds those combinations: the direction in which
+the rows spread out most, then the most spread at right angles to it, and so on. Each row's
+coordinates along the first few are new, fewer columns. Here are eight students' marks in maths,
+physics, reading and writing:
+
+```clay
+import("learn")
+x = [[82, 78, 60, 58], [45, 50, 72, 75], [90, 88, 85, 80], [60, 58, 40, 45],
+     [70, 75, 90, 88], [55, 52, 65, 60], [95, 92, 50, 55], [40, 45, 80, 82]]
+round2 = { |v| Math round(v * 100) / 100.0 }
+
+pca = Learn pca(#{nComponents: 2}) fit(x)
+(pca explainedVarianceRatio) map { |r| Math round(r * 1000) / 1000.0 }   // => [0.596, 0.397]
+(pca components) map { |c| c map { |w| round2(w) } } // => [[0.73, 0.62, -0.2, -0.21], [0.16, 0.25, 0.72, 0.62]]
+((pca transform(x)) slice(0, 2)) map { |r| r map { |v| round2(v) } }   // => [[21.09, -6.71], [-29.16, -0.31]]
+```
+
+Two components keep over 99% of the spread of the four columns. The first weighs maths and
+physics against reading and writing: how far a student leans to the sciences. The second adds up
+all four, reading and writing most: roughly how well a student does overall. (A component's sign is
+arbitrary; as in scikit-learn, each is turned so that its largest weight is positive.)
+
+`nComponents` can also be a share of the variance to keep: the fewest components whose
+`explainedVarianceRatio` add up to more than it.
+
+```clay continue
+(Learn pca(#{nComponents: 0.99}) fit(x)) nComponents     // => 2
+```
+
+| Option | |
+|---|---|
+| `nComponents` | how many components to keep (all: the smaller of the rows and columns), or a fraction between 0 and 1 of the variance to keep |
+| `whiten` | divide each component's coordinates by its standard deviation, so each has variance 1 (`false`) |
+
+| Method | Gives |
+|---|---|
+| `fit(x)`, `transform(x)`, `fitTransform(x)` | as for a scaler: `transform` gives each row's coordinates along the components |
+| `inverseTransform(z)` | rows back from coordinates: the same rows again with every component kept, otherwise the nearest rows the kept components can describe |
+| `components` | a row of weights over the columns for each component, largest spread first |
+| `explainedVariance`, `explainedVarianceRatio` | each component's variance, and its share of the columns' total variance |
+| `singularValues`, `mean`, `nComponents` | the singular values, the columns' means (which `transform` subtracts), and how many components it kept |
+
+PCA centers the columns but doesn't scale them, so a column with a large spread, in large units,
+takes the first component for itself. Unless the columns share their units, as the marks above
+do, standardize them first, in a pipeline. It is also a step in a pipeline, before a model:
+
+```clay continue
+y = [72, 61, 88, 50, 81, 58, 75, 62]
+m = Learn pipeline([Learn standardScaler, Learn pca(#{nComponents: 2}), Learn linearRegression]) fit(x, y)
+Math round((m score(x, y)) * 1000) / 1000.0   // => 0.996
+```
+
+It is scikit-learn's `PCA`, with the same components, signs and variances. It works out the
+singular value decomposition of the centered rows (a QR factorization, then Jacobi rotations),
+which keeps the small components accurate in 32-bit floats: about 25 ms for 768 rows of 8
+columns.
 
 ## Pipelines
 

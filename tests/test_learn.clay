@@ -313,6 +313,49 @@ Test describe("linearRegression and ridge") {
     }
 }
 
+px = [[2.5, 2.4, 1.0], [0.5, 0.7, 0.2], [2.2, 2.9, 1.1], [1.9, 2.2, 0.8], [3.1, 3.0, 1.5],
+      [2.3, 2.7, 1.0], [2.0, 1.6, 0.7], [1.0, 1.1, 0.3], [1.5, 1.6, 0.6], [1.1, 0.9, 0.4]]
+
+Test describe("pca") {
+    Test it("finds scikit-learn's components, variances and signs") {
+        p = Learn pca fit(px)
+        Test assertTrue(near(p components, [[0.6404, 0.6928, 0.3315], [0.7077, -0.7, 0.0957], [-0.2983, -0.1733, 0.9386]]))
+        Test assertTrue(near(p explainedVariance, [1.4419, 0.0496, 0.0043]))
+        Test assertTrue(near(p explainedVarianceRatio, [0.964, 0.0331, 0.0029]))
+        Test assertTrue(near(p singularValues, [3.6024, 0.6678, 0.1969]))
+        Test assertTrue(near(p mean, [1.81, 1.91, 0.76]))
+        Test assertEqual(p nComponents, 3)
+    }
+    Test it("keeps a number of components, or enough for a share of the variance") {
+        p = Learn pca(#{nComponents: 1}) fit(px)
+        Test assertTrue(near(p transform(px slice(0, 3)), [[0.8609], [-1.8629], [1.0484]]))
+        Test assertTrue(near(p inverseTransform(p transform([px at(0)])), [[2.3613, 2.5065, 1.0454]]))
+        Test assertEqual((Learn pca(#{nComponents: 0.99}) fit(px)) nComponents, 2)
+        Test assertEqual((Learn pca(#{nComponents: 0.5}) fit(px)) nComponents, 1)
+    }
+    Test it("whitens, and gives the rows back with every component kept") {
+        p = Learn pca(#{nComponents: 2, whiten: true})
+        Test assertTrue(near(p fitTransform(px) slice(0, 2), [[0.717, 0.7562], [-1.5514, -0.601]]))
+        Test assertTrue(near(p inverseTransform(p transform(px)), Learn pca(#{nComponents: 2}) fit(px) inverseTransform(Learn pca(#{nComponents: 2}) fit(px) transform(px))))
+        all = Learn pca fit(px)
+        Test assertTrue(near(all inverseTransform(all transform(px)), px))
+    }
+    Test it("works as a step in a pipeline") {
+        m = Learn pipeline([Learn standardScaler, Learn pca(#{nComponents: 2}), Learn linearRegression]) fit(hx, hy)
+        Test assertTrue(m score(hx, hy) > 0.95)
+    }
+    Test it("explains misuse") {
+        Test assertRaises({ Learn pca(#{nComponents: 0}) })
+        Test assertRaises({ Learn pca(#{nComponents: 1.5}) })
+        Test assertRaises({ Learn pca(#{whiten: 1}) })
+        Test assertRaises({ Learn pca(#{nComponents: 4}) fit(px) })
+        Test assertRaises({ Learn pca fit([[1, 2]]) })
+        Test assertRaises({ Learn pca transform(px) })
+        Test assertRaises({ (Learn pca fit(px)) transform([[1, 2]]) })
+        Test assertRaises({ (Learn pca(#{nComponents: 2}) fit(px)) inverseTransform([[1, 2, 3]]) })
+    }
+}
+
 Test describe("baseline") {
     Test it("predicts the most frequent label, with the training shares") {
         b = Learn baseline fit(xs, ys)

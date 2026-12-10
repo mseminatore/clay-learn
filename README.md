@@ -39,7 +39,7 @@ Math round((cv get("mean")) * 100) / 100.0          // => 0.93
   logistic regression (two classes or more), baselines to beat, and [ann](https://github.com/mseminatore/clay-ann) networks. Each has
   `fit`, `predict` and `score`, and classifiers `predictProba`. Your own models work too.
 - **Clustering:** k-means, with k-means++ starts, and the silhouette score to choose `k`.
-- **Preparing data:** standard and min-max scaling, a k-NN imputer for missing values, and
+- **Preparing data:** standard and min-max scaling, a k-NN imputer for missing values, PCA, and
   pipelines that chain them with a model.
 - **Metrics:** accuracy, confusion matrix, precision, recall, f1 and a report; ROC curves, ROC AUC
   and log loss; MSE, RMSE, MAE and R²; the silhouette score.
@@ -59,7 +59,7 @@ Math round((cv get("mean")) * 100) / 100.0          // => 0.93
 - [Clustering](docs/clustering.md): k-means, choosing the number of clusters with the elbow and
   the silhouette score, and the starting centers
 - [Preparing data](docs/preparing-data.md): rows and labels, scaling, filling in missing values,
-  pipelines and your own steps
+  fewer columns with PCA, pipelines and your own steps
 - [Metrics](docs/metrics.md): each metric, the positive class, more than two classes, ROC and
   log loss, and which metric to use
 - [Choosing a model](docs/model-selection.md): splits, folds, cross-validation, grid search, and
